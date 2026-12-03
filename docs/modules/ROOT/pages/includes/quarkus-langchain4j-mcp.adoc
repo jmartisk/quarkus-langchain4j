@@ -235,6 +235,8 @@ Which calls of the tools of this MCP client a person must approve before they ru
 
 A call that needs approval suspends the invocation of the AI service. So an AI service method that uses this client (see `@McpToolBox`) must return `Result<T>`, `TokenStream` or `Multi<ChatEvent>`, and its AI service needs a chat memory and a method that takes a `ToolApprovalResponse` to resume the invocation. This is validated when the application is built.
 
+A `ToolCallPolicy` of the AI service decides first: a call that it approves runs without a person, and a call that it denies does not run.
+
 `side-effects` relies on what the MCP server says about its own tools: use it only with servers you trust.
 
 

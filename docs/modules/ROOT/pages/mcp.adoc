@@ -287,6 +287,116 @@ The `@McpToolBox` annotation only works when automatic tool provider generation 
 If you provide a custom `ToolProvider` to your AI service, you'll need to manually configure which MCP clients it uses.
 ====
 
+=== Requiring Approval for MCP Tool Calls
+
+[IMPORTANT]
+====
+Tool approval is experimental, in LangChain4j and in this extension.
+====
+
+A tool of an MCP server can do things that a person should confirm first, such as sending an email or deleting a file.
+You can require approval for the tool calls of an MCP client:
+
+[source,properties]
+----
+quarkus.langchain4j.mcp.github.require-approval=side-effects
+----
+
+[cols="1,3"]
+|===
+|Value |Which calls need approval
+
+|`none` (default)
+|None.
+
+|`side-effects`
+|Every call, unless the MCP server marks the tool as read-only (`readOnlyHint` is `true`), or as a tool that only adds data and does not interact with external entities (`destructiveHint` and `openWorldHint` are both `false`).
+A tool without these hints needs approval.
+
+|`always`
+|Every call.
+|===
+
+When the model calls a tool that needs approval, nothing is sent to the MCP server.
+The invocation of the AI service suspends and returns the calls to approve.
+Your application shows them to a person and resumes the invocation with the decisions:
+
+[source,java]
+----
+@RegisterAiService
+public interface Assistant {
+
+    @McpToolBox("github")
+    Result<String> chat(@MemoryId String memoryId, @UserMessage String message);
+
+    // resumes a suspended invocation, with the tools of the method that suspended
+    Result<String> resume(@MemoryId String memoryId, ToolApprovalResponse response);
+}
+----
+
+[source,java]
+----
+Result<String> result = assistant.chat(memoryId, "Close the issues that are done");
+ToolApprovalRequest request = result.toolApprovalRequest();
+if (request != null) {
+    // suspended: request.toolCallsToApprove() are the calls that wait, request.toJson() can go to a browser
+    result = assistant.resume(memoryId, request.approveAll());
+    // or: request.rejectAll("The user said no"), or a decision for each call with request.decide(...)
+}
+----
+
+A method that uses such a client must return `Result<T>`, `TokenStream` or `Multi<ChatEvent>`, and its AI service needs a chat memory and a method that takes a `ToolApprovalResponse`.
+The property is fixed at build time, so the build fails when one of these is missing.
+
+[WARNING]
+====
+`side-effects` relies on what the MCP server says about its own tools, which may be wrong.
+Use it only with servers you trust, and use `always` for the others.
+Note that a tool marked as read-only runs without approval even if it reaches the outside world, as a web search does.
+====
+
+==== Combining with a tool call policy
+
+An AI service can also have a `ToolCallPolicy` (a CDI bean, or `@RegisterAiService(toolCallPolicySupplier = ...)`).
+The policy decides about each call first, and can override what the MCP client requires:
+
+[cols="1,3"]
+|===
+|Decision of the policy |What happens to a call that needs approval according to `require-approval`
+
+|`ToolCallPolicyDecision.approve()`
+|It runs without a person. Use it for the calls that your application can approve itself, such as "transfers up to 50 EUR".
+
+|`ToolCallPolicyDecision.deny(...)`
+|It does not run, and nobody is asked.
+
+|`ToolCallPolicyDecision.allow()`
+|It still waits for approval: `allow()` only says that the policy has no objection.
+
+|`ToolCallPolicyDecision.requireApproval(...)`
+|It waits for approval, as does a call of any other tool that the policy decides this for.
+|===
+
+[source,java]
+----
+@ApplicationScoped
+public class TransferPolicy implements ToolCallPolicy {
+
+    @Override
+    public ToolCallPolicyResult decide(ToolCallPolicyRequest request) {
+        List<ToolCallPolicyDecision> decisions = new ArrayList<>();
+        for (ToolExecutionRequest call : request.toolExecutionRequests()) {
+            if (call.name().equals("transfer_money") && amountOf(call) <= 50) {
+                decisions.add(ToolCallPolicyDecision.approve()); // small transfers need no person
+            } else {
+                decisions.add(ToolCallPolicyDecision.allow()); // the rest is up to require-approval
+            }
+        }
+        return ToolCallPolicyResult.from(decisions);
+    }
+}
+----
+
 == Claude Desktop Configuration File
 
 If you're already using Claude Desktop and have MCP servers configured in its configuration file, you can reuse that configuration in your Quarkus application.
