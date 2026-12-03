@@ -9,6 +9,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.Callable;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
@@ -50,11 +51,20 @@ import dev.langchain4j.observability.api.event.AiServiceErrorEvent;
 import dev.langchain4j.observability.api.event.AiServiceRequestIssuedEvent;
 import dev.langchain4j.observability.api.event.AiServiceResponseReceivedEvent;
 import dev.langchain4j.observability.api.event.ToolExecutedEvent;
+import dev.langchain4j.service.IllegalConfigurationException;
 import dev.langchain4j.service.tool.BeforeToolExecution;
 import dev.langchain4j.service.tool.ToolExecution;
 import dev.langchain4j.service.tool.ToolExecutionResult;
+import dev.langchain4j.service.tool.ToolExecutionRound;
 import dev.langchain4j.service.tool.ToolExecutor;
+import dev.langchain4j.service.tool.ToolService;
 import dev.langchain4j.service.tool.ToolServiceContext;
+import dev.langchain4j.service.tool.policy.PendingToolCall;
+import dev.langchain4j.service.tool.policy.ToolApprovalMarker;
+import dev.langchain4j.service.tool.policy.ToolApprovalRequest;
+import dev.langchain4j.service.tool.policy.ToolApprovalResponse;
+import dev.langchain4j.service.tool.policy.ToolCallPolicy;
+import dev.langchain4j.service.tool.policy.ToolCallPolicyUtils;
 import dev.langchain4j.service.tool.search.ToolSearchService;
 import io.quarkiverse.langchain4j.runtime.ToolCallsLimitExceededException;
 import io.quarkiverse.langchain4j.runtime.tool.QuarkusToolExecutor;
@@ -103,6 +113,8 @@ public class QuarkusAiServiceStreamingResponseHandler implements StreamingChatRe
     private final ExecutorService executor;
     private final AtomicBoolean cancelled;
     private int toolCallingRoundTripsLeft;
+    /** Not {@code null} when a tool call of the invocation can need a decision before it runs. */
+    private final ToolApprovalSupport.Streaming toolApproval;
     private volatile StreamingHandle streamingHandle = NoopStreamingHandle.INSTANCE;
 
     QuarkusAiServiceStreamingResponseHandler(ChatRequest chatRequest, QuarkusAiServiceContext context,
@@ -130,7 +142,9 @@ public class QuarkusAiServiceStreamingResponseHandler implements StreamingChatRe
             AiServiceMethodCreateInfo methodCreateInfo,
             Object[] methodArgs,
             AtomicBoolean cancelled,
-            int toolCallingRoundTripsLeft) {
+            int toolCallingRoundTripsLeft,
+            ToolApprovalSupport.Streaming toolApproval) {
+        this.toolApproval = toolApproval;
         this.chatRequest = ensureNotNull(chatRequest, "chatRequest");
         this.context = ensureNotNull(context, "context");
         this.invocationContext = ensureNotNull(invocationContext, "invocationContext");
@@ -186,7 +200,8 @@ public class QuarkusAiServiceStreamingResponseHandler implements StreamingChatRe
             DynamicToolProviders dynamicToolProviders,
             boolean mustSwitchToWorkerThread, boolean switchToWorkerForEmission, Context executionContext,
             ExecutorService executor, AiServiceMethodCreateInfo methodCreateInfo, Object[] methodArgs,
-            AtomicBoolean cancelled, int toolCallingRoundTripsLeft) {
+            AtomicBoolean cancelled, int toolCallingRoundTripsLeft, ToolApprovalSupport.Streaming toolApproval) {
+        this.toolApproval = toolApproval;
         this.chatRequest = ensureNotNull(chatRequest, "chatRequest");
         this.context = context;
         this.invocationContext = ensureNotNull(invocationContext, "invocationContext");
@@ -450,158 +465,7 @@ public class QuarkusAiServiceStreamingResponseHandler implements StreamingChatRe
             executeTools(new Runnable() {
                 @Override
                 public void run() {
-                    if (isCancelled()) {
-                        shutdown();
-                        return;
-                    }
-                    if (toolCallingRoundTripsLeft-- == 0) {
-                        throw new RuntimeException(
-                                "Something is wrong, exceeded the maximum number of tool calling round trips");
-                    }
-                    addToMemory(aiMessage);
-                    List<ToolExecutionRequest> toolExecutionRequests = aiMessage.toolExecutionRequests();
-                    List<ToolExecutionResult> rawToolResults = new ArrayList<>();
-                    List<ReturnBehavior> returnBehaviors = new ArrayList<>();
-                    boolean anyToolErrored = false;
-                    int maxToolCallsPerResponse;
-                    if (context.maxToolCallsPerResponse != null && context.maxToolCallsPerResponse != 0) {
-                        maxToolCallsPerResponse = context.maxToolCallsPerResponse;
-                    } else {
-                        maxToolCallsPerResponse = ConfigProvider.getConfig()
-                                .getOptionalValue("quarkus.langchain4j.ai-service.max-tool-calls-per-response", Integer.class)
-                                .orElse(0);
-                    }
-                    List<ToolExecutionResult> concurrentToolExecutionResults = null;
-                    if (context.executeToolsConcurrently && toolExecutionRequests.size() > 1 && !isCancelled()) {
-                        int toolsToExecute = maxToolCallsPerResponse > 0
-                                ? Math.min(toolExecutionRequests.size(), maxToolCallsPerResponse)
-                                : toolExecutionRequests.size();
-                        Object toolExecutionHandlersLock = new Object();
-                        concurrentToolExecutionResults = AiServiceMethodImplementationSupport.executeToolsConcurrently(
-                                context, invocationContext, toolExecutors,
-                                toolExecutionRequests.subList(0, toolsToExecute),
-                                serialized(beforeToolExecutionHandler, toolExecutionHandlersLock),
-                                serialized(toolExecuteHandler, toolExecutionHandlersLock));
-                    }
-                    int toolCallsCount = 0;
-                    for (ToolExecutionRequest toolExecutionRequest : toolExecutionRequests) {
-                        if (maxToolCallsPerResponse > 0 && toolCallsCount >= maxToolCallsPerResponse) {
-                            throw new ToolCallsLimitExceededException(maxToolCallsPerResponse,
-                                    toolExecutionRequests.size());
-                        }
-                        int toolIndex = toolCallsCount;
-                        toolCallsCount++;
-                        if (isCancelled()) {
-                            // Fill cancelled tools with error results to keep memory consistent:
-                            // every tool request must have a matching tool result
-                            ToolExecutionResultMessage cancelledResult = ToolExecutionResultMessage.from(
-                                    toolExecutionRequest, "Tool execution was cancelled");
-                            QuarkusAiServiceStreamingResponseHandler.this.addToMemory(cancelledResult);
-                            continue;
-                        }
-                        ToolExecutionResult toolExecutionResult;
-                        if (concurrentToolExecutionResults != null) {
-                            toolExecutionResult = concurrentToolExecutionResults.get(toolIndex);
-                        } else {
-                            toolExecutionResult = context.toolService.executeTool(
-                                    invocationContext, toolExecutors, toolExecutionRequest,
-                                    beforeToolExecutionHandler, toolExecuteHandler);
-                        }
-
-                        fireToolExecutedEvent(toolExecutionRequest, toolExecutionResult);
-                        rawToolResults.add(toolExecutionResult);
-                        anyToolErrored = anyToolErrored || toolExecutionResult.isError();
-                        returnBehaviors.add(returnBehaviorOf(toolExecutionRequest.name()));
-
-                        ToolExecutionResultMessage toolExecutionResultMessage = ToolExecutionResultMessageUtil
-                                .from(toolExecutionRequest, toolExecutionResult);
-
-                        QuarkusAiServiceStreamingResponseHandler.this.addToMemory(toolExecutionResultMessage);
-                    }
-
-                    if (isCancelled()) {
-                        shutdown();
-                        return;
-                    }
-
-                    // A tool declaring ReturnBehavior.IMMEDIATE / IMMEDIATE_IF_LAST terminates the tool
-                    // calling loop instead of sending its result back to the LLM. The blocking AI service
-                    // path and the upstream streaming handler both do this, so streaming services must too.
-                    if (AiServiceMethodImplementationSupport.shouldReturnImmediately(anyToolErrored, returnBehaviors)) {
-                        emitFinalResponse(completeResponse, aiMessage, false);
-                        return;
-                    }
-
-                    List<ToolSpecification> nextToolSpecifications = toolSpecifications;
-                    ToolServiceContext nextToolSearchContext = toolSearchContext;
-                    if (context.toolSearchService != null && toolSearchContext != null) {
-                        nextToolSearchContext = ToolSearchService.addFoundTools(toolSearchContext, rawToolResults);
-                        nextToolSpecifications = new ArrayList<>(nextToolSearchContext.effectiveTools());
-                    }
-                    List<ChatMessage> nextMessages = messagesToSend(memoryId);
-                    Map<String, ToolExecutor> nextToolExecutors = toolExecutors;
-                    Map<String, ReturnBehavior> nextToolReturnBehaviors = toolReturnBehaviors;
-                    if (dynamicToolProviders != null) {
-                        nextToolSpecifications = new ArrayList<>(nextToolSpecifications);
-                        nextToolExecutors = new HashMap<>(toolExecutors);
-                        nextToolReturnBehaviors = new HashMap<>(toolReturnBehaviors);
-                        nextToolSearchContext = dynamicToolProviders.refresh(nextMessages, nextToolSpecifications,
-                                nextToolExecutors, nextToolReturnBehaviors, nextToolSearchContext);
-                    }
-
-                    DefaultChatRequestParameters.Builder<?> parametersBuilder = ChatRequestParameters.builder();
-                    parametersBuilder.toolSpecifications(nextToolSpecifications);
-
-                    StreamingChatModel effectiveStreamingChatModel = context.effectiveStreamingChatModel(methodCreateInfo,
-                            methodArgs);
-                    if (nonNull(effectiveStreamingChatModel.defaultRequestParameters())) {
-                        var toolChoice = effectiveStreamingChatModel.defaultRequestParameters().toolChoice();
-                        if (nonNull(toolChoice) && toolChoice.equals(ToolChoice.REQUIRED)) {
-                            // This code is needed to avoid a infinite-loop when using the AiService
-                            // in combination with the tool-choice option set to REQUIRED.
-                            // If the tool-choice option is not set to AUTO after calling the tool,
-                            // the model may continuously reselect the same tool in subsequent responses,
-                            // even though the tool has already been invoked.
-                            parametersBuilder.toolChoice(ToolChoice.AUTO);
-                        }
-                    }
-
-                    ChatRequestParameters defaultParams = parametersBuilder.build();
-                    var userParams = AiServiceMethodImplementationSupport
-                            .findChatRequestParameters(methodCreateInfo, methodArgs);
-                    ChatRequestParameters effectiveParams = effectiveChatRequestParameters(defaultParams, userParams);
-
-                    ChatRequest chatRequest = ChatRequest.builder()
-                            .messages(nextMessages)
-                            .parameters(effectiveParams)
-                            .build();
-                    QuarkusAiServiceStreamingResponseHandler handler = new QuarkusAiServiceStreamingResponseHandler(
-                            chatRequest,
-                            context,
-                            invocationContext,
-                            memoryId,
-                            partialResponseHandler,
-                            partialThinkingHandler,
-                            partialToolCallHandler,
-                            beforeToolExecutionHandler,
-                            intermediateResponseHandler,
-                            toolExecuteHandler,
-                            completeResponseHandler,
-                            completionHandler,
-                            errorHandler,
-                            temporaryMemory,
-                            TokenUsage.sum(tokenUsage, completeResponse.metadata().tokenUsage()),
-                            nextToolSpecifications,
-                            nextToolExecutors,
-                            nextToolReturnBehaviors,
-                            nextToolSearchContext,
-                            dynamicToolProviders,
-                            mustSwitchToWorkerThread, switchToWorkerForEmission, executionContext, executor, methodCreateInfo,
-                            methodArgs,
-                            cancelled, toolCallingRoundTripsLeft);
-
-                    fireRequestIssuedEvent(chatRequest);
-                    effectiveStreamingChatModel.chat(chatRequest, handler);
+                    runToolRound(completeResponse, aiMessage, null, null);
                 }
             }, context.executeToolsConcurrently && aiMessage.toolExecutionRequests().size() > 1);
         } else {
@@ -651,6 +515,262 @@ public class QuarkusAiServiceStreamingResponseHandler implements StreamingChatRe
             return toolSearchContext.returnBehavior(toolName);
         }
         return ReturnBehavior.TO_LLM;
+    }
+
+    /**
+     * Runs the tool calls of a response of the model, and sends their results to the model.
+     *
+     * @param resumedRound the round that paused, with each of its calls decided, when the invocation resumes;
+     *        {@code null} for a response the model just gave
+     * @param resumedCallsThatRun which calls of the resumed round run
+     */
+    private void runToolRound(ChatResponse completeResponse, AiMessage aiMessage, ToolExecutionRound resumedRound,
+            boolean[] resumedCallsThatRun) {
+        if (isCancelled()) {
+            shutdown();
+            return;
+        }
+        if (toolCallingRoundTripsLeft-- == 0) {
+            throw new RuntimeException(
+                    "Something is wrong, exceeded the maximum number of tool calling round trips");
+        }
+        // With tool approval, the calls of the response are decided together before any of them runs, and before
+        // the response is stored, so that a paused response is stored with its mark. The round then runs each call
+        // as decided. A resumed round was decided when it paused, and its response is already in the chat memory.
+        ToolExecutionRound round = resumedRound;
+        boolean[] callsThatRun = resumedCallsThatRun;
+        if (resumedRound == null && toolApproval != null) {
+            ToolServiceContext toolServiceContext = toolServiceContext();
+            Optional<ToolCallPolicy> toolCallPolicy = context.toolService.toolCallPolicy(toolServiceContext);
+            if (toolCallPolicy.isPresent()) {
+                round = context.toolService.startRound(toolServiceContext, invocationContext,
+                        context.eventListenerRegistrar);
+                // this thread may block (see TokenStreamMulti), so the policy is asked like in a blocking AI service
+                List<PendingToolCall> decidedCalls = context.toolService.decideRound(round, toolCallPolicy.get(),
+                        aiMessage, messagesToSend(memoryId), toolServiceContext, invocationContext,
+                        context.eventListenerRegistrar);
+                Optional<ToolApprovalRequest> pause = ToolService.toolApprovalRequest(decidedCalls, toolServiceContext);
+                if (pause.isPresent()) {
+                    // no call of the response runs: the stream ends here, and the marked response is the pause
+                    addToMemory(ToolApprovalMarker.mark(aiMessage, pause.get()));
+                    emitToolApprovalRequest(pause.get());
+                    return;
+                }
+                callsThatRun = ToolApprovalSupport.callsThatRun(decidedCalls);
+            }
+        }
+        if (resumedRound == null) {
+            addToMemory(aiMessage);
+        }
+        List<ToolExecutionRequest> toolExecutionRequests = aiMessage.toolExecutionRequests();
+        List<ToolExecutionResult> rawToolResults = new ArrayList<>();
+        List<ReturnBehavior> returnBehaviors = new ArrayList<>();
+        boolean anyToolErrored = false;
+        int maxToolCallsPerResponse;
+        if (context.maxToolCallsPerResponse != null && context.maxToolCallsPerResponse != 0) {
+            maxToolCallsPerResponse = context.maxToolCallsPerResponse;
+        } else {
+            maxToolCallsPerResponse = ConfigProvider.getConfig()
+                    .getOptionalValue("quarkus.langchain4j.ai-service.max-tool-calls-per-response", Integer.class)
+                    .orElse(0);
+        }
+        List<ToolExecutionResult> concurrentToolExecutionResults = null;
+        if (context.executeToolsConcurrently && toolExecutionRequests.size() > 1 && !isCancelled()) {
+            int toolsToExecute = maxToolCallsPerResponse > 0
+                    ? Math.min(toolExecutionRequests.size(), maxToolCallsPerResponse)
+                    : toolExecutionRequests.size();
+            Object toolExecutionHandlersLock = new Object();
+            concurrentToolExecutionResults = AiServiceMethodImplementationSupport.executeToolsConcurrently(
+                    context, invocationContext, toolExecutors,
+                    toolExecutionRequests.subList(0, toolsToExecute),
+                    serialized(beforeToolExecutionHandler, toolExecutionHandlersLock),
+                    serialized(toolExecuteHandler, toolExecutionHandlersLock), round);
+        }
+        int toolCallsCount = 0;
+        for (ToolExecutionRequest toolExecutionRequest : toolExecutionRequests) {
+            if (maxToolCallsPerResponse > 0 && toolCallsCount >= maxToolCallsPerResponse) {
+                throw new ToolCallsLimitExceededException(maxToolCallsPerResponse,
+                        toolExecutionRequests.size());
+            }
+            int toolIndex = toolCallsCount;
+            toolCallsCount++;
+            if (isCancelled()) {
+                // Fill cancelled tools with error results to keep memory consistent:
+                // every tool request must have a matching tool result
+                ToolExecutionResultMessage cancelledResult = ToolExecutionResultMessage.from(
+                        toolExecutionRequest, "Tool execution was cancelled");
+                addToMemory(cancelledResult);
+                continue;
+            }
+            ToolExecutionResult toolExecutionResult;
+            if (concurrentToolExecutionResults != null) {
+                toolExecutionResult = concurrentToolExecutionResults.get(toolIndex);
+            } else {
+                if (round != null) {
+                    // runs the call as decided: a denied or rejected call does not run, and gets its result text
+                    toolExecutionResult = round.executeTool(toolExecutionRequest, beforeToolExecutionHandler,
+                            toolExecuteHandler).result();
+                } else {
+                    toolExecutionResult = context.toolService.executeTool(
+                            invocationContext, toolExecutors, toolExecutionRequest,
+                            beforeToolExecutionHandler, toolExecuteHandler);
+                }
+            }
+
+            if (callsThatRun == null || callsThatRun[toolIndex]) {
+                fireToolExecutedEvent(toolExecutionRequest, toolExecutionResult);
+            }
+            rawToolResults.add(toolExecutionResult);
+            anyToolErrored = anyToolErrored || toolExecutionResult.isError();
+            returnBehaviors.add(returnBehaviorOf(toolExecutionRequest.name()));
+
+            ToolExecutionResultMessage toolExecutionResultMessage = ToolExecutionResultMessageUtil
+                    .from(toolExecutionRequest, toolExecutionResult);
+
+            addToMemory(toolExecutionResultMessage);
+        }
+
+        if (isCancelled()) {
+            shutdown();
+            return;
+        }
+
+        // A tool declaring ReturnBehavior.IMMEDIATE / IMMEDIATE_IF_LAST terminates the tool
+        // calling loop instead of sending its result back to the LLM. The blocking AI service
+        // path and the upstream streaming handler both do this, so streaming services must too.
+        if (AiServiceMethodImplementationSupport.shouldReturnImmediately(anyToolErrored, returnBehaviors)) {
+            emitFinalResponse(completeResponse, aiMessage, false);
+            return;
+        }
+
+        List<ToolSpecification> nextToolSpecifications = toolSpecifications;
+        ToolServiceContext nextToolSearchContext = toolSearchContext;
+        if (context.toolSearchService != null && toolSearchContext != null) {
+            nextToolSearchContext = ToolSearchService.addFoundTools(toolSearchContext, rawToolResults);
+            nextToolSpecifications = new ArrayList<>(nextToolSearchContext.effectiveTools());
+        }
+        List<ChatMessage> nextMessages = messagesToSend(memoryId);
+        Map<String, ToolExecutor> nextToolExecutors = toolExecutors;
+        Map<String, ReturnBehavior> nextToolReturnBehaviors = toolReturnBehaviors;
+        if (dynamicToolProviders != null) {
+            nextToolSpecifications = new ArrayList<>(nextToolSpecifications);
+            nextToolExecutors = new HashMap<>(toolExecutors);
+            nextToolReturnBehaviors = new HashMap<>(toolReturnBehaviors);
+            nextToolSearchContext = dynamicToolProviders.refresh(nextMessages, nextToolSpecifications,
+                    nextToolExecutors, nextToolReturnBehaviors, nextToolSearchContext);
+        }
+
+        DefaultChatRequestParameters.Builder<?> parametersBuilder = ChatRequestParameters.builder();
+        parametersBuilder.toolSpecifications(nextToolSpecifications);
+
+        StreamingChatModel effectiveStreamingChatModel = context.effectiveStreamingChatModel(methodCreateInfo,
+                methodArgs);
+        if (nonNull(effectiveStreamingChatModel.defaultRequestParameters())) {
+            var toolChoice = effectiveStreamingChatModel.defaultRequestParameters().toolChoice();
+            if (nonNull(toolChoice) && toolChoice.equals(ToolChoice.REQUIRED)) {
+                // This code is needed to avoid a infinite-loop when using the AiService
+                // in combination with the tool-choice option set to REQUIRED.
+                // If the tool-choice option is not set to AUTO after calling the tool,
+                // the model may continuously reselect the same tool in subsequent responses,
+                // even though the tool has already been invoked.
+                parametersBuilder.toolChoice(ToolChoice.AUTO);
+            }
+        }
+
+        ChatRequestParameters defaultParams = parametersBuilder.build();
+        var userParams = AiServiceMethodImplementationSupport
+                .findChatRequestParameters(methodCreateInfo, methodArgs);
+        ChatRequestParameters effectiveParams = effectiveChatRequestParameters(defaultParams, userParams);
+
+        ChatRequest chatRequest = ChatRequest.builder()
+                .messages(nextMessages)
+                .parameters(effectiveParams)
+                .build();
+        QuarkusAiServiceStreamingResponseHandler handler = new QuarkusAiServiceStreamingResponseHandler(
+                chatRequest,
+                context,
+                invocationContext,
+                memoryId,
+                partialResponseHandler,
+                partialThinkingHandler,
+                partialToolCallHandler,
+                beforeToolExecutionHandler,
+                intermediateResponseHandler,
+                toolExecuteHandler,
+                completeResponseHandler,
+                completionHandler,
+                errorHandler,
+                temporaryMemory,
+                TokenUsage.sum(tokenUsage, completeResponse.metadata().tokenUsage()),
+                nextToolSpecifications,
+                nextToolExecutors,
+                nextToolReturnBehaviors,
+                nextToolSearchContext,
+                dynamicToolProviders,
+                mustSwitchToWorkerThread, switchToWorkerForEmission, executionContext, executor, methodCreateInfo,
+                methodArgs,
+                cancelled, toolCallingRoundTripsLeft, toolApproval);
+
+        fireRequestIssuedEvent(chatRequest);
+        effectiveStreamingChatModel.chat(chatRequest, handler);
+    }
+
+    private ToolServiceContext toolServiceContext() {
+        return ToolApprovalSupport.toolServiceContext(toolSpecifications, toolExecutors, toolReturnBehaviors,
+                toolApproval.providedTools, methodCreateInfo, toolApproval.callsOfTheTurn);
+    }
+
+    /**
+     * Resumes a paused invocation instead of calling the model: takes the pause off the chat memory, runs the calls
+     * of the paused response as decided, and continues with the model.
+     */
+    void resume() {
+        executeTools(new Runnable() {
+            @Override
+            public void run() {
+                ToolApprovalResponse response = toolApproval.response;
+                ToolServiceContext toolServiceContext = toolServiceContext();
+                ToolApprovalSupport.Resume resume = new ToolApprovalSupport.Resume();
+                AiMessage pausedAiMessage = ToolApprovalSupport.takeOffPause(context, response,
+                        context.chatMemoryService.getChatMemory(memoryId), null, toolServiceContext, memoryId, resume);
+                try {
+                    ToolService.recordCallsOfTheTurn(toolServiceContext,
+                            ToolCallPolicyUtils.callsSinceTheUserMessage(messagesToSend(memoryId)));
+                    ToolExecutionRound round = context.toolService.startRound(toolServiceContext, invocationContext,
+                            context.eventListenerRegistrar);
+                    context.toolService.applyApprovals(round, pausedAiMessage.toolExecutionRequests(), response,
+                            invocationContext, context.eventListenerRegistrar);
+                    runToolRound(ChatResponse.builder().aiMessage(pausedAiMessage).build(), pausedAiMessage, round,
+                            ToolApprovalSupport.callsThatRun(response));
+                } catch (RuntimeException | Error failure) {
+                    if (!(failure instanceof VirtualMachineError)) {
+                        // the pause is off: no call of the resumed response may stay without a result
+                        ToolApprovalMarker.storeMissingResults(resume.chatMemory, pausedAiMessage, failure);
+                    }
+                    throw failure;
+                }
+            }
+        }, false);
+    }
+
+    private void emitToolApprovalRequest(ToolApprovalRequest toolApprovalRequest) {
+        Consumer<ToolApprovalRequest> pauseHandler = toolApproval.pauseHandler;
+        if (pauseHandler == null) {
+            throw new IllegalConfigurationException("Tool calls of the AI service method '"
+                    + methodCreateInfo.getInterfaceName() + "#" + methodCreateInfo.getMethodName()
+                    + "' wait for approval, but nothing handles the pause: set onToolApprovalRequested on the TokenStream");
+        }
+        execute(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    fireInvocationComplete(toolApprovalRequest);
+                    pauseHandler.accept(toolApprovalRequest);
+                } finally {
+                    shutdown(); // Terminal event, we can shutdown the executor
+                }
+            }
+        });
     }
 
     /**

@@ -69,7 +69,6 @@ import dev.langchain4j.data.message.UserMessage;
 import dev.langchain4j.data.message.VideoContent;
 import dev.langchain4j.data.pdf.PdfFile;
 import dev.langchain4j.data.video.Video;
-import dev.langchain4j.exception.UnsupportedFeatureException;
 import dev.langchain4j.guardrail.ChatExecutor;
 import dev.langchain4j.guardrail.GuardrailRequestParams;
 import dev.langchain4j.invocation.InvocationContext;
@@ -470,33 +469,48 @@ public class AiServiceMethodImplementationSupport {
             }
         }
 
-        if ((resuming || toolApprovalActive) && (isMulti || TypeUtil.isTokenStream(returnType))) {
-            // TODO tool approval sketch: only the blocking Result<T> mode can pause and resume so far
-            throw new UnsupportedFeatureException("The AI service method '" + methodCreateInfo.getInterfaceName() + "#"
-                    + methodCreateInfo.getMethodName() + "' is streamed, and streamed AI service methods do not support "
-                    + "tool approval yet (a tool call policy, or a tool that requires approval)");
-        }
-
         if (TypeUtil.isTokenStream(returnType)) {
             // NOTE - only the quarkus-specific output guardrails aren't implemented using a
             // TokenStream
             // Upstream supports it
-            committableChatMemory.commit(); // for streaming cases, we really have to commit because all alternatives
-                                            // are worse
+            if (!resuming) {
+                committableChatMemory.commit(); // for streaming cases, we really have to commit because all alternatives
+                                                // are worse
+            }
             if (dynamicToolProviders != null) {
                 // the upstream streaming handler re-evaluates the dynamic providers before the subsequent LLM calls
                 dynamicToolProviders.refresh(messagesToSend, toolSpecifications, toolExecutors, toolReturnBehaviors,
                         null);
             }
+            ToolServiceContext tokenStreamToolServiceContext;
+            if (toolApprovalActive) {
+                // the upstream TokenStream decides about the calls itself: it needs to know the tools, and the
+                // method to name in a pause
+                tokenStreamToolServiceContext = ToolApprovalSupport.toolServiceContext(toolSpecifications, toolExecutors,
+                        toolReturnBehaviors, providedTools, methodCreateInfo, new CopyOnWriteArrayList<>())
+                        .toBuilder()
+                        .dynamicToolProviders(dynamicToolProviders != null ? dynamicToolProviders.providers() : null)
+                        .build();
+                if (resuming) {
+                    // fails before the stream is started when the response does not answer the pause
+                    ToolApprovalMarker.pausedReplyAnsweredBy(toolApprovalResponse, messagesToSend, memoryId);
+                    context.toolService.ensureResumable(toolApprovalResponse, tokenStreamToolServiceContext);
+                    ToolService.recordCallsOfTheTurn(tokenStreamToolServiceContext,
+                            ToolCallPolicyUtils.callsSinceTheUserMessage(messagesToSend));
+                }
+            } else {
+                tokenStreamToolServiceContext = ToolServiceContext.builder()
+                        .effectiveTools(toolSpecifications)
+                        .availableTools(toolSpecifications)
+                        .toolExecutors(toolExecutors)
+                        .returnBehaviors(toolReturnBehaviors)
+                        .dynamicToolProviders(dynamicToolProviders != null ? dynamicToolProviders.providers() : null)
+                        .build();
+            }
             var aiServiceTokenStreamParams = AiServiceTokenStreamParameters.builder()
                     .messages(messagesToSend)
-                    .toolServiceContext(ToolServiceContext.builder()
-                            .effectiveTools(toolSpecifications)
-                            .availableTools(toolSpecifications)
-                            .toolExecutors(toolExecutors)
-                            .returnBehaviors(toolReturnBehaviors)
-                            .dynamicToolProviders(dynamicToolProviders != null ? dynamicToolProviders.providers() : null)
-                            .build())
+                    .toolServiceContext(tokenStreamToolServiceContext)
+                    .toolApprovalResponse(toolApprovalResponse)
                     .retrievedContents((augmentationResult != null ? augmentationResult.contents() : null))
                     .context(context)
                     .invocationContext(invocationContext)
@@ -523,16 +537,21 @@ public class AiServiceMethodImplementationSupport {
         var actualUserMessage = userMessage;
 
         if (isMulti) {
-            committableChatMemory.commit(); // for streaming cases, we really have to commit because all alternatives
-                                            // are worse
+            if (!resuming) {
+                committableChatMemory.commit(); // for streaming cases, we really have to commit because all alternatives
+                                                // are worse
+            }
             var hasUpstreamGuardrails = methodCreateInfo.getOutputGuardrails().hasGuardrails();
             Multi<?> stream = new TokenStreamMulti(messagesToSend, toolSpecifications, toolExecutors, toolReturnBehaviors,
                     dynamicToolProviders,
                     (augmentationResult != null ? augmentationResult.contents() : null), context, invocationContext, memoryId,
-                    // the dynamic tool providers are re-evaluated where the tools are executed, and may block
-                    methodCreateInfo.isSwitchToWorkerThreadForToolExecution() || dynamicToolProviders != null,
+                    // the dynamic tool providers are re-evaluated where the tools are executed, and may block,
+                    // and so may the tool call policy and the chat memory when a pause is taken off
+                    methodCreateInfo.isSwitchToWorkerThreadForToolExecution() || dynamicToolProviders != null
+                            || toolApprovalActive,
                     isRunningOnWorkerThread,
-                    methodCreateInfo, methodArgs);
+                    methodCreateInfo, methodArgs,
+                    toolApprovalActive ? new ToolApprovalSupport.Streaming(providedTools, toolApprovalResponse) : null);
 
             if (hasUpstreamGuardrails) {
                 stream = stream.filter(o -> o instanceof ChatEvent)

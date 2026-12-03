@@ -4,6 +4,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.Callable;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Consumer;
 
 import dev.langchain4j.agent.tool.ReturnBehavior;
 import dev.langchain4j.agent.tool.ToolSpecification;
@@ -13,6 +14,7 @@ import dev.langchain4j.invocation.InvocationEnd;
 import dev.langchain4j.observability.api.event.AiServiceCancelledEvent;
 import dev.langchain4j.rag.content.Content;
 import dev.langchain4j.service.tool.ToolExecutor;
+import dev.langchain4j.service.tool.policy.ToolApprovalRequest;
 import io.smallrye.common.vertx.VertxContext;
 import io.smallrye.mutiny.Multi;
 import io.smallrye.mutiny.operators.AbstractMulti;
@@ -34,13 +36,15 @@ class TokenStreamMulti extends AbstractMulti<ChatEvent> implements Multi<ChatEve
     private final boolean isCallerRunningOnWorkerThread;
     private final AiServiceMethodCreateInfo methodCreateInfo;
     private final Object[] methodArgs;
+    private final ToolApprovalSupport.Streaming toolApproval;
 
     TokenStreamMulti(List<ChatMessage> messagesToSend, List<ToolSpecification> toolSpecifications,
             Map<String, ToolExecutor> toolExecutors, Map<String, ReturnBehavior> toolReturnBehaviors,
             DynamicToolProviders dynamicToolProviders,
             List<Content> contents, QuarkusAiServiceContext context, InvocationContext invocationContext, Object memoryId,
             boolean switchToWorkerThreadForToolExecution, boolean isCallerRunningOnWorkerThread,
-            AiServiceMethodCreateInfo methodCreateInfo, Object[] methodArgs) {
+            AiServiceMethodCreateInfo methodCreateInfo, Object[] methodArgs, ToolApprovalSupport.Streaming toolApproval) {
+        this.toolApproval = toolApproval;
         // We need to pass and store the parameters to the constructor because we need to re-create a stream on every subscription.
         this.messagesToSend = messagesToSend;
         this.toolSpecifications = toolSpecifications;
@@ -111,7 +115,8 @@ class TokenStreamMulti extends AbstractMulti<ChatEvent> implements Multi<ChatEve
         QuarkusAiServiceTokenStream stream = new QuarkusAiServiceTokenStream(messagesToSend, toolSpecifications,
                 toolsExecutors, toolReturnBehaviors, dynamicToolProviders, contents, context, invocationContext, memoryId,
                 vertxContext,
-                switchToWorkerThreadForToolExecution, isCallerRunningOnWorkerThread, methodCreateInfo, methodArgs, cancelled);
+                switchToWorkerThreadForToolExecution, isCallerRunningOnWorkerThread, methodCreateInfo, methodArgs, cancelled,
+                toolApproval);
         stream
                 .onPartialResponse(chunk -> processor.onNext(new ChatEvent.PartialResponseEvent(chunk)))
                 .onPartialThinking(thinking -> processor.onNext(new ChatEvent.PartialThinkingEvent(thinking.text())))
@@ -126,6 +131,16 @@ class TokenStreamMulti extends AbstractMulti<ChatEvent> implements Multi<ChatEve
                         beforeExecution -> processor.onNext(new ChatEvent.BeforeToolExecutionEvent(beforeExecution.request())))
                 .onToolExecuted(execution -> processor.onNext(new ChatEvent.ToolExecutedEvent(execution)))
                 .onError(processor::onError);
+        if (toolApproval != null) {
+            stream.onToolApprovalRequested(new Consumer<ToolApprovalRequest>() {
+                @Override
+                public void accept(ToolApprovalRequest toolApprovalRequest) {
+                    // the pause ends the stream, instead of a ChatCompletedEvent
+                    processor.onNext(new ChatEvent.ToolApprovalRequestedEvent(toolApprovalRequest));
+                    processor.onComplete();
+                }
+            });
+        }
         return stream;
     }
 

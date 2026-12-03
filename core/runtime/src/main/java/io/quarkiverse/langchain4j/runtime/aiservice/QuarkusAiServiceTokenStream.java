@@ -35,6 +35,7 @@ import dev.langchain4j.service.tool.BeforeToolExecution;
 import dev.langchain4j.service.tool.ToolExecution;
 import dev.langchain4j.service.tool.ToolExecutor;
 import dev.langchain4j.service.tool.ToolServiceContext;
+import dev.langchain4j.service.tool.policy.ToolApprovalRequest;
 import io.quarkiverse.langchain4j.runtime.config.AiServiceConfig;
 import io.vertx.core.Context;
 
@@ -72,6 +73,7 @@ public class QuarkusAiServiceTokenStream implements TokenStream {
     private Consumer<ChatResponse> intermediateResponseHandler;
     private Consumer<ToolExecution> toolExecuteHandler;
     private Consumer<ChatResponse> completeResponseHandler;
+    private final ToolApprovalSupport.Streaming toolApproval;
 
     private int onPartialResponseInvoked;
     private int onPartialThinkingInvoked;
@@ -95,7 +97,8 @@ public class QuarkusAiServiceTokenStream implements TokenStream {
             QuarkusAiServiceContext context, InvocationContext invocationContext,
             Object memoryId, Context ctxt, boolean switchToWorkerThreadForToolExecution,
             boolean switchToWorkerForEmission, AiServiceMethodCreateInfo methodCreateInfo,
-            Object[] methodArgs, AtomicBoolean cancelled) {
+            Object[] methodArgs, AtomicBoolean cancelled, ToolApprovalSupport.Streaming toolApproval) {
+        this.toolApproval = toolApproval;
         this.messages = ensureNotEmpty(messages, "messages");
         this.toolSpecifications = copyIfNotNull(toolSpecifications);
         this.toolExecutors = copyIfNotNull(toolExecutors);
@@ -167,6 +170,14 @@ public class QuarkusAiServiceTokenStream implements TokenStream {
     public TokenStream onCompleteResponse(Consumer<ChatResponse> completionHandler) {
         this.completeResponseHandler = completionHandler;
         this.onCompleteResponseInvoked++;
+        return this;
+    }
+
+    @Override
+    public TokenStream onToolApprovalRequested(Consumer<ToolApprovalRequest> toolApprovalRequestedHandler) {
+        if (toolApproval != null) {
+            toolApproval.pauseHandler = toolApprovalRequestedHandler;
+        }
         return this;
     }
 
@@ -265,10 +276,23 @@ public class QuarkusAiServiceTokenStream implements TokenStream {
                 switchToWorkerForEmission,
                 cxtx, methodCreateInfo, methodArgs,
                 cancelled,
-                maxToolCallingRoundTrips);
+                maxToolCallingRoundTrips,
+                toolApproval);
 
         if (contentsHandler != null && retrievedContents != null) {
             contentsHandler.accept(retrievedContents);
+        }
+
+        if (toolApproval != null && toolApproval.response != null) {
+            // nothing is sent to the model before the calls of the paused response ran
+            try {
+                handler.resume();
+            } catch (Exception e) {
+                if (errorHandler != null) {
+                    errorHandler.accept(e);
+                }
+            }
+            return;
         }
 
         context.eventListenerRegistrar.fireEvent(

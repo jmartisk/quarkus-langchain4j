@@ -7,6 +7,8 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.function.Consumer;
 
 import dev.langchain4j.agent.tool.ReturnBehavior;
 import dev.langchain4j.agent.tool.ToolExecutionRequest;
@@ -24,6 +26,7 @@ import dev.langchain4j.service.tool.ToolServiceContext;
 import dev.langchain4j.service.tool.policy.PendingToolCall;
 import dev.langchain4j.service.tool.policy.ToolApprovalDecision;
 import dev.langchain4j.service.tool.policy.ToolApprovalMarker;
+import dev.langchain4j.service.tool.policy.ToolApprovalRequest;
 import dev.langchain4j.service.tool.policy.ToolApprovalResponse;
 import dev.langchain4j.service.tool.policy.ToolCallPolicy;
 import dev.langchain4j.service.tool.policy.ToolCallPolicyDecision;
@@ -259,6 +262,23 @@ public final class ToolApprovalSupport {
     }
 
     /**
+     * The tool approval state of a streamed invocation, which its handlers share from one LLM response to the next.
+     */
+    static final class Streaming {
+        final Map<String, AiServiceTool> providedTools;
+        /** Not {@code null} when the stream resumes a paused invocation. */
+        final ToolApprovalResponse response;
+        final List<ToolExecutionRequest> callsOfTheTurn = new CopyOnWriteArrayList<>();
+        /** Called instead of the completion handler when the invocation pauses. */
+        volatile Consumer<ToolApprovalRequest> pauseHandler;
+
+        Streaming(Map<String, AiServiceTool> providedTools, ToolApprovalResponse response) {
+            this.providedTools = providedTools;
+            this.response = response;
+        }
+    }
+
+    /**
      * What a resumed invocation keeps for the case that it fails once the pause is off.
      */
     static final class Resume {
@@ -273,10 +293,10 @@ public final class ToolApprovalSupport {
                             + "memory holds the tool calls that wait for approval",
                     resumeMethod.getInterfaceName(), resumeMethod.getMethodName());
         }
-        if (!TypeUtil.isResult(resumeMethod.getReturnType())) {
-            // TODO tool approval sketch: TokenStream and Multi
+        if (!canReturnPause(resumeMethod.getReturnType())) {
             throw new UnsupportedFeatureException("The AI service method '" + resumeMethod.getInterfaceName() + "#"
-                    + resumeMethod.getMethodName() + "' resumes a paused invocation, so it must return Result<T>");
+                    + resumeMethod.getMethodName() + "' resumes a paused invocation, which can pause again, so it must "
+                    + "return Result<T>, TokenStream or Multi<ChatEvent>");
         }
     }
 
@@ -310,7 +330,9 @@ public final class ToolApprovalSupport {
         } finally {
             ToolService.releaseResume(response);
         }
-        committableChatMemory.replaceLastAiMessage(pausedAiMessage);
+        if (committableChatMemory != null) {
+            committableChatMemory.replaceLastAiMessage(pausedAiMessage);
+        }
         resume.chatMemory = chatMemory;
         resume.pausedAiMessage = pausedAiMessage;
         return pausedAiMessage;
