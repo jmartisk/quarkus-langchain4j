@@ -389,9 +389,12 @@ public class AiServiceMethodImplementationSupport {
 
         // Whether a tool call of this invocation can need a decision before it runs. The calls are then decided by
         // the upstream ToolService (tool call policy and tools that require approval), round by round.
-        boolean toolApprovalActive = context.hasToolCallPolicy || context.toolService.isToolApprovalEnabled()
-                || ToolApprovalSupport.anyRequiresApproval(providedTools.values())
-                || ToolApprovalSupport.anyRequiresApproval(toolExecutors);
+        boolean toolsRequireApproval = ToolApprovalSupport.anyRequiresApproval(toolExecutors);
+        if (toolsRequireApproval) {
+            context.pauseForMarkedTools();
+        }
+        boolean toolApprovalActive = toolsRequireApproval || context.hasToolCallPolicy()
+                || ToolApprovalSupport.anyRequiresApproval(providedTools.values());
         if (toolApprovalActive && !resuming && chatMemory != null) {
             // a new message while tool calls wait for approval: fails before anything else sees the message
             ToolApprovalMarker.ensureNoPausedRound(committableChatMemory.messages(), memoryId);

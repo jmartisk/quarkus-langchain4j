@@ -1,10 +1,12 @@
 package io.quarkiverse.langchain4j.runtime.aiservice;
 
+import java.lang.reflect.ParameterizedType;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
 
 import dev.langchain4j.agent.tool.ReturnBehavior;
 import dev.langchain4j.agent.tool.ToolExecutionRequest;
@@ -23,6 +25,10 @@ import dev.langchain4j.service.tool.policy.PendingToolCall;
 import dev.langchain4j.service.tool.policy.ToolApprovalDecision;
 import dev.langchain4j.service.tool.policy.ToolApprovalMarker;
 import dev.langchain4j.service.tool.policy.ToolApprovalResponse;
+import dev.langchain4j.service.tool.policy.ToolCallPolicy;
+import dev.langchain4j.service.tool.policy.ToolCallPolicyDecision;
+import dev.langchain4j.service.tool.policy.ToolCallPolicyRequest;
+import dev.langchain4j.service.tool.policy.ToolCallPolicyResult;
 import io.quarkiverse.langchain4j.memory.HistoryViewChatMemory;
 import io.quarkiverse.langchain4j.runtime.tool.QuarkusToolExecutor;
 import io.quarkiverse.langchain4j.runtime.tool.ToolMethodCreateInfo;
@@ -64,18 +70,6 @@ public final class ToolApprovalSupport {
             }
         }
         return builder.build();
-    }
-
-    /**
-     * The {@link AiServiceTool}s of {@code @Tool} methods, in the order of their specifications.
-     */
-    public static List<AiServiceTool> aiServiceTools(List<ToolSpecification> toolSpecifications,
-            Map<String, ToolExecutor> toolExecutors) {
-        List<AiServiceTool> tools = new ArrayList<>(toolSpecifications.size());
-        for (ToolSpecification toolSpecification : toolSpecifications) {
-            tools.add(aiServiceTool(toolSpecification, toolExecutors.get(toolSpecification.name()), null));
-        }
-        return tools;
     }
 
     public static boolean anyRequiresApproval(Collection<AiServiceTool> tools) {
@@ -164,6 +158,104 @@ public final class ToolApprovalSupport {
             }
         }
         return false;
+    }
+
+    /**
+     * Checks, when an AI service is created, what the build could not: an AI service whose tool call policy can
+     * require approval needs a chat memory, methods that can return a paused invocation, and a method to resume one.
+     * <p>
+     * The build checks the same for the {@code @Tool} methods that require approval. The policy is only known when
+     * the application runs, as are the tools it decides about (the ones of an MCP server, for example).
+     */
+    public static void validate(QuarkusAiServiceContext context, Collection<AiServiceMethodCreateInfo> methods) {
+        ToolCallPolicy toolCallPolicy = context.toolCallPolicy();
+        if (toolCallPolicy == null || !toolCallPolicy.canRequireApproval()) {
+            return;
+        }
+        String aiService = context.aiServiceClass.getName();
+        if (!context.hasChatMemory()) {
+            throw IllegalConfigurationException.illegalConfiguration(
+                    "The AI service '%s' has a tool call policy that can require approval (%s), so an invocation can "
+                            + "pause, but it has no chat memory: the chat memory keeps the tool calls that wait for "
+                            + "approval until the invocation is resumed",
+                    aiService, toolCallPolicy);
+        }
+        boolean hasResumeMethod = false;
+        for (AiServiceMethodCreateInfo method : methods) {
+            if (!canReturnPause(method.getReturnType())) {
+                throw IllegalConfigurationException.illegalConfiguration(
+                        "The AI service '%s' has a tool call policy that can require approval (%s), so an invocation can "
+                                + "pause, but its method '%s' returns %s, which cannot carry the tool calls to approve. "
+                                + "Return Result<T>, TokenStream, or Multi<ChatEvent>",
+                        aiService, toolCallPolicy, method.getMethodName(), method.getReturnType().getTypeName());
+            }
+            hasResumeMethod = hasResumeMethod || isResumeMethod(method);
+        }
+        if (!hasResumeMethod) {
+            throw IllegalConfigurationException.illegalConfiguration(
+                    "The AI service '%s' has a tool call policy that can require approval (%s), so an invocation can "
+                            + "pause, but it has no method to resume a paused invocation: add a method that takes a "
+                            + "ToolApprovalResponse, for example 'Result<String> resume(@MemoryId Object memoryId, "
+                            + "ToolApprovalResponse response)'",
+                    aiService, toolCallPolicy);
+        }
+    }
+
+    static boolean isResumeMethod(AiServiceMethodCreateInfo method) {
+        for (AiServiceMethodCreateInfo.ParameterInfo parameter : method.getParameterInfo()) {
+            // a type signature, with either separator
+            if (parameter.typeDescriptor() != null
+                    && parameter.typeDescriptor().replace('/', '.').contains(ToolApprovalResponse.class.getName())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    static boolean canReturnPause(java.lang.reflect.Type returnType) {
+        if (TypeUtil.isResult(returnType) || TypeUtil.isTokenStream(returnType)) {
+            return true;
+        }
+        return TypeUtil.isMultiOrFlowPublisher(returnType) && returnType instanceof ParameterizedType parameterized
+                && TypeUtil.isTypeOf(parameterized.getActualTypeArguments()[0], ChatEvent.class);
+    }
+
+    /**
+     * Decides like the policy of the application, if there is one, and says that calls may require approval: the
+     * calls of the tools that require approval, which the {@code ToolService} adds to what a policy decides.
+     */
+    static final class PausingPolicy implements ToolCallPolicy {
+
+        private final ToolCallPolicy delegate;
+
+        PausingPolicy(ToolCallPolicy delegate) {
+            this.delegate = delegate;
+        }
+
+        @Override
+        public ToolCallPolicyResult decide(ToolCallPolicyRequest request) {
+            if (delegate != null) {
+                return delegate.decide(request);
+            }
+            List<ToolCallPolicyDecision> decisions = new ArrayList<>(request.toolExecutionRequests().size());
+            for (int i = 0; i < request.toolExecutionRequests().size(); i++) {
+                decisions.add(ToolCallPolicyDecision.allow());
+            }
+            return ToolCallPolicyResult.from(decisions);
+        }
+
+        @Override
+        public CompletableFuture<ToolCallPolicyResult> decideAsync(ToolCallPolicyRequest request) {
+            if (delegate != null) {
+                return delegate.decideAsync(request);
+            }
+            return CompletableFuture.completedFuture(decide(request));
+        }
+
+        @Override
+        public boolean canRequireApproval() {
+            return true;
+        }
     }
 
     /**

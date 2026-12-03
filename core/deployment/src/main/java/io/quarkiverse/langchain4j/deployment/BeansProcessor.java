@@ -29,7 +29,6 @@ import dev.langchain4j.model.embedding.EmbeddingModel;
 import dev.langchain4j.model.image.ImageModel;
 import dev.langchain4j.model.moderation.ModerationModel;
 import dev.langchain4j.model.scoring.ScoringModel;
-import dev.langchain4j.service.tool.policy.ToolCallPolicy;
 import io.quarkiverse.langchain4j.ModelBuilderCustomizer;
 import io.quarkiverse.langchain4j.QuarkusJsonCodecFactory;
 import io.quarkiverse.langchain4j.auth.ModelAuthProvider;
@@ -746,8 +745,6 @@ public class BeansProcessor {
         unremovableProducer.produce(UnremovableBeanBuildItem.beanTypes(ObjectMapper.class));
         unremovableProducer.produce(UnremovableBeanBuildItem.beanTypes(ModelAuthProvider.class));
         unremovableProducer.produce(UnremovableBeanBuildItem.beanTypes(ModelBuilderCustomizer.class));
-        // looked up when an AI service is created
-        unremovableProducer.produce(UnremovableBeanBuildItem.beanTypes(ToolCallPolicy.class));
     }
 
     @BuildStep

@@ -1,0 +1,202 @@
+package io.quarkiverse.langchain4j.deployment;
+
+import static dev.langchain4j.service.IllegalConfigurationException.illegalConfiguration;
+
+import java.lang.reflect.Modifier;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+import org.jboss.jandex.AnnotationInstance;
+import org.jboss.jandex.AnnotationValue;
+import org.jboss.jandex.ClassInfo;
+import org.jboss.jandex.DotName;
+import org.jboss.jandex.MethodInfo;
+import org.jboss.jandex.MethodParameterInfo;
+import org.jboss.jandex.Type;
+
+import dev.langchain4j.invocation.InvocationParameters;
+import dev.langchain4j.model.chat.request.ChatRequestParameters;
+import dev.langchain4j.service.IllegalConfigurationException;
+import io.quarkiverse.langchain4j.deployment.items.ToolMethodBuildItem;
+import io.quarkus.arc.deployment.ValidationPhaseBuildItem.ValidationErrorBuildItem;
+import io.quarkus.deployment.annotations.BuildProducer;
+import io.quarkus.deployment.annotations.BuildStep;
+
+/**
+ * Validates at build time what an AI service needs so that its invocations can pause for the approval of tool calls.
+ * <p>
+ * The build knows the {@code @Tool} methods that require approval and which AI service methods use them, so it can
+ * check the methods one by one. What only the application knows when it runs is checked when the AI service is
+ * created: whether its tool call policy can require approval, and the tools of tool providers, such as MCP servers.
+ */
+public class ToolApprovalProcessor {
+
+    private static final DotName INVOCATION_PARAMETERS = DotName.createSimple(InvocationParameters.class);
+    private static final DotName CHAT_REQUEST_PARAMETERS = DotName.createSimple(ChatRequestParameters.class);
+
+    @BuildStep
+    void validateToolApproval(List<DeclarativeAiServiceBuildItem> aiServices, List<ToolMethodBuildItem> toolMethods,
+            BuildProducer<ValidationErrorBuildItem> validationErrors) {
+        // the names of the tools that require approval, by the class that declares them
+        Map<String, List<String>> toolsRequiringApproval = new HashMap<>();
+        for (ToolMethodBuildItem toolMethod : toolMethods) {
+            if (toolMethod.getToolMethodCreateInfo().requiresApproval()) {
+                List<String> names = toolsRequiringApproval.get(toolMethod.getDeclaringClassName());
+                if (names == null) {
+                    names = new ArrayList<>();
+                    toolsRequiringApproval.put(toolMethod.getDeclaringClassName(), names);
+                }
+                names.add(toolMethod.getToolMethodCreateInfo().toolSpecification().name());
+            }
+        }
+
+        for (DeclarativeAiServiceBuildItem aiService : aiServices) {
+            try {
+                validate(aiService, toolsRequiringApproval);
+            } catch (IllegalConfigurationException e) {
+                validationErrors.produce(new ValidationErrorBuildItem(e));
+            }
+        }
+    }
+
+    private static void validate(DeclarativeAiServiceBuildItem aiService, Map<String, List<String>> toolsRequiringApproval) {
+        ClassInfo serviceClass = aiService.getServiceClassInfo();
+        Set<String> serviceToolClasses = new HashSet<>();
+        for (ClassInfo toolClass : aiService.getToolClassInfos()) {
+            serviceToolClasses.add(toolClass.name().toString());
+        }
+
+        List<MethodInfo> resumeMethods = new ArrayList<>();
+        MethodInfo pausingMethod = null;
+        String pausingTool = null;
+        for (MethodInfo method : serviceClass.methods()) {
+            if (!Modifier.isAbstract(method.flags())) {
+                continue;
+            }
+            if (isResumeMethod(method)) {
+                validateResumeMethod(method);
+                resumeMethods.add(method);
+                continue;
+            }
+            String toolRequiringApproval = toolRequiringApproval(method, serviceToolClasses, toolsRequiringApproval);
+            if (toolRequiringApproval == null) {
+                continue;
+            }
+            if (!canReturnPause(method.returnType())) {
+                throw illegalConfiguration(
+                        "The AI service method '%s#%s' can call the tool '%s', which requires approval, so its invocation "
+                                + "can pause, but it returns %s, which cannot carry the tool calls to approve. Return "
+                                + "Result<T>, TokenStream, or Multi<ChatEvent>",
+                        serviceClass.name(), method.name(), toolRequiringApproval, method.returnType());
+            }
+            if (pausingMethod == null) {
+                pausingMethod = method;
+                pausingTool = toolRequiringApproval;
+            }
+        }
+
+        if (pausingMethod == null) {
+            return;
+        }
+        if (resumeMethods.isEmpty()) {
+            throw illegalConfiguration(
+                    "The AI service method '%s#%s' can call the tool '%s', which requires approval, so its invocation can "
+                            + "pause, but the AI service has no method to resume a paused invocation: add a method that "
+                            + "takes a ToolApprovalResponse, for example 'Result<String> resume(@MemoryId Object "
+                            + "memoryId, ToolApprovalResponse response)'",
+                    serviceClass.name(), pausingMethod.name(), pausingTool);
+        }
+        if (aiService.getChatMemoryProviderSupplierClassDotName() == null) {
+            throw illegalConfiguration(
+                    "The AI service '%s' can call the tool '%s', which requires approval, but it has no chat memory: the "
+                            + "chat memory keeps the tool calls that wait for approval until the invocation is resumed",
+                    serviceClass.name(), pausingTool);
+        }
+    }
+
+    private static boolean isResumeMethod(MethodInfo method) {
+        for (Type parameterType : method.parameterTypes()) {
+            if (LangChain4jDotNames.TOOL_APPROVAL_RESPONSE.equals(parameterType.name())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * A resume method continues the conversation that the chat memory holds: besides the response, it only takes what
+     * identifies the conversation and what is not kept with a paused invocation.
+     */
+    private static void validateResumeMethod(MethodInfo method) {
+        int responses = 0;
+        for (MethodParameterInfo parameter : method.parameters()) {
+            DotName type = parameter.type().name();
+            if (LangChain4jDotNames.TOOL_APPROVAL_RESPONSE.equals(type)) {
+                responses++;
+            } else if (!parameter.hasAnnotation(LangChain4jDotNames.MEMORY_ID) && !INVOCATION_PARAMETERS.equals(type)
+                    && !CHAT_REQUEST_PARAMETERS.equals(type)) {
+                throw illegalConfiguration(
+                        "The AI service method '%s#%s' resumes a paused invocation, so besides the ToolApprovalResponse it "
+                                + "can only take a @MemoryId, InvocationParameters and ChatRequestParameters, but it takes "
+                                + "'%s'",
+                        method.declaringClass().name(), method.name(), parameter.name());
+            }
+        }
+        if (responses > 1) {
+            throw illegalConfiguration("The AI service method '%s#%s' takes more than one ToolApprovalResponse",
+                    method.declaringClass().name(), method.name());
+        }
+        if (!canReturnPause(method.returnType())) {
+            throw illegalConfiguration(
+                    "The AI service method '%s#%s' resumes a paused invocation, which can pause again, but it returns %s, "
+                            + "which cannot carry the tool calls to approve. Return Result<T>, TokenStream, or "
+                            + "Multi<ChatEvent>",
+                    method.declaringClass().name(), method.name(), method.returnType());
+        }
+    }
+
+    /**
+     * The name of a tool that requires approval among the tools the method gives the model: the ones of its
+     * {@code @ToolBox} if it has one, the ones of the AI service otherwise. {@code null} when there is none.
+     */
+    private static String toolRequiringApproval(MethodInfo method, Set<String> serviceToolClasses,
+            Map<String, List<String>> toolsRequiringApproval) {
+        Set<String> toolClasses = serviceToolClasses;
+        AnnotationInstance toolBox = method.declaredAnnotation(AiServicesProcessor.TOOLBOX);
+        if (toolBox != null) {
+            toolClasses = new HashSet<>();
+            AnnotationValue value = toolBox.value();
+            if (value != null) {
+                for (Type toolClass : value.asClassArray()) {
+                    toolClasses.add(toolClass.name().toString());
+                }
+            }
+        }
+        for (String toolClass : toolClasses) {
+            List<String> names = toolsRequiringApproval.get(toolClass);
+            if (names != null) {
+                return names.get(0);
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Whether a method with this return type can return a paused invocation.
+     */
+    static boolean canReturnPause(Type returnType) {
+        DotName name = returnType.name();
+        if (LangChain4jDotNames.RESULT.equals(name) || LangChain4jDotNames.TOKEN_STREAM.equals(name)) {
+            return true;
+        }
+        if ((DotNames.MULTI.equals(name) || DotNames.FLOW_PUBLISHER.equals(name))
+                && returnType.kind() == Type.Kind.PARAMETERIZED_TYPE) {
+            return LangChain4jDotNames.CHAT_EVENT.equals(returnType.asParameterizedType().arguments().get(0).name());
+        }
+        return false;
+    }
+}

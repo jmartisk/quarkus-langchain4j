@@ -40,6 +40,7 @@ import io.quarkiverse.langchain4j.runtime.aiservice.QuarkusAiServiceContext;
 import io.quarkiverse.langchain4j.runtime.aiservice.SystemMessageProvider;
 import io.quarkiverse.langchain4j.runtime.aiservice.SystemMessageProviderWithContext;
 import io.quarkiverse.langchain4j.runtime.aiservice.ThinkingHandler;
+import io.quarkiverse.langchain4j.runtime.aiservice.ToolApprovalSupport;
 import io.quarkiverse.langchain4j.runtime.skills.SkillsConfigurator;
 import io.quarkiverse.langchain4j.runtime.tool.LoggingToolExecutionErrorHandler;
 import io.quarkiverse.langchain4j.spi.DefaultMemoryIdProvider;
@@ -58,6 +59,8 @@ public class AiServicesRecorder {
     };
 
     private static final TypeLiteral<Instance<ToolSearchStrategy>> TOOL_SEARCH_STRATEGY_TYPE_LITERAL = new TypeLiteral<>() {
+    };
+    private static final TypeLiteral<Instance<ToolCallPolicy>> TOOL_CALL_POLICY_TYPE_LITERAL = new TypeLiteral<>() {
     };
 
     // the key is the interface's class name
@@ -255,11 +258,24 @@ public class AiServicesRecorder {
                         return toolExecutionErrorHandler.handle(cause, ctx);
                     });
 
-                    // TODO tool approval sketch: the policy is the ToolCallPolicy bean, if there is one, for every AI
-                    // service. It should be selected per AI service, like the tool provider below.
-                    InstanceHandle<ToolCallPolicy> toolCallPolicy = Arc.container().instance(ToolCallPolicy.class);
-                    if (toolCallPolicy.isAvailable()) {
-                        quarkusAiServices.toolCallPolicy(toolCallPolicy.get());
+                    if (info.toolCallPolicySupplier() != null) {
+                        ToolCallPolicy toolCallPolicy = null;
+                        if (RegisterAiService.BeanIfExistsToolCallPolicySupplier.class.getName()
+                                .equals(info.toolCallPolicySupplier())) {
+                            Instance<ToolCallPolicy> instance = creationalContext
+                                    .getInjectedReference(TOOL_CALL_POLICY_TYPE_LITERAL);
+                            if (instance.isResolvable()) {
+                                toolCallPolicy = instance.get();
+                            }
+                        } else {
+                            Class<?> supplierClass = loadClass(info.toolCallPolicySupplier());
+                            Supplier<? extends ToolCallPolicy> supplier = (Supplier<? extends ToolCallPolicy>) creationalContext
+                                    .getInjectedReference(supplierClass);
+                            toolCallPolicy = supplier.get();
+                        }
+                        if (toolCallPolicy != null) {
+                            quarkusAiServices.toolCallPolicy(toolCallPolicy);
+                        }
                     }
 
                     // if no explicit tools are provided, check if we should use a tool provider
@@ -429,6 +445,11 @@ public class AiServicesRecorder {
 
                     aiServiceContext.dispatchTokenStreamToolExecution(
                             metadata.get(info.serviceClassName()).methodMap().values());
+
+                    AiServiceClassCreateInfo classCreateInfo = metadata.get(info.serviceClassName());
+                    if (classCreateInfo != null) {
+                        ToolApprovalSupport.validate(aiServiceContext, classCreateInfo.methodMap().values());
+                    }
 
                     return aiServiceContext;
                 } catch (ClassNotFoundException e) {

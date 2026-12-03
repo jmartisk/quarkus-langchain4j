@@ -93,7 +93,6 @@ import dev.langchain4j.service.tool.ToolArgumentsErrorHandler;
 import dev.langchain4j.service.tool.ToolErrorContext;
 import dev.langchain4j.service.tool.ToolErrorHandlerResult;
 import dev.langchain4j.service.tool.ToolExecutionErrorHandler;
-import dev.langchain4j.service.tool.policy.ToolApprovalResponse;
 import dev.langchain4j.spi.classloading.ClassInstanceFactory;
 import dev.langchain4j.spi.classloading.ClassMetadataProviderFactory;
 import dev.langchain4j.spi.guardrail.config.InputGuardrailsConfigBuilderFactory;
@@ -197,7 +196,7 @@ public class AiServicesProcessor {
     private static final DotName AI_SERVICE_INVOCATION_SUMMARY_EVENT = DotName
             .createSimple(AiServiceInvocationSummaryEvent.class);
     private static final DotName CHAT_REQUEST_PARAMETERS = DotName.createSimple(ChatRequestParameters.class);
-    private static final DotName TOOL_APPROVAL_RESPONSE = DotName.createSimple(ToolApprovalResponse.class);
+    private static final DotName TOOL_APPROVAL_RESPONSE = LangChain4jDotNames.TOOL_APPROVAL_RESPONSE;
     public static final String DEFAULT_DELIMITER = "\n";
     public static final Predicate<AnnotationInstance> IS_METHOD_PARAMETER_ANNOTATION = ai -> ai.target()
             .kind() == AnnotationTarget.Kind.METHOD_PARAMETER;
@@ -593,6 +592,18 @@ public class AiServicesProcessor {
                 }
             }
 
+            DotName toolCallPolicyClassName = LangChain4jDotNames.BEAN_IF_EXISTS_TOOL_CALL_POLICY_SUPPLIER;
+            AnnotationValue toolCallPolicyValue = instance.value("toolCallPolicySupplier");
+            if (toolCallPolicyValue != null) {
+                if (LangChain4jDotNames.NO_TOOL_CALL_POLICY_SUPPLIER.equals(toolCallPolicyValue.asClass().name())) {
+                    toolCallPolicyClassName = null;
+                } else {
+                    toolCallPolicyClassName = toolCallPolicyValue.asClass().name();
+                    validateSupplierAndRegister(toolCallPolicyClassName, index, reflectiveClassProducer,
+                            unremovableBeanProducer);
+                }
+            }
+
             DotName toolSearchStrategyClassName = LangChain4jDotNames.BEAN_IF_EXISTS_TOOL_SEARCH_STRATEGY_SUPPLIER;
             AnnotationValue toolSearchStrategyValue = instance.value("toolSearchStrategySupplier");
             if (toolSearchStrategyValue != null) {
@@ -743,7 +754,8 @@ public class AiServicesProcessor {
                     shouldThrowExceptionOnEventError,
                     chatMemoryFlushStrategySupplierClassDotName,
                     skillNames,
-                    hasMethodLevelSkills));
+                    hasMethodLevelSkills,
+                    toolCallPolicyClassName));
 
         }
         toolProviderProducer.produce(new ToolProviderMetaBuildItem(toolProviderInfos));
@@ -1269,6 +1281,8 @@ public class AiServicesProcessor {
         boolean needsImageModelBean = false;
         boolean needsToolProviderBean = false;
         boolean needsToolSearchStrategyBean = false;
+        boolean needsToolCallPolicyBean = false;
+        Set<DotName> allToolCallPolicySuppliers = new HashSet<>();
         Set<DotName> allToolNames = new HashSet<>();
         Set<DotName> allToolProviders = new HashSet<>();
         Set<DotName> allToolSearchStrategies = new HashSet<>();
@@ -1304,6 +1318,10 @@ public class AiServicesProcessor {
 
             String toolProviderSupplierClassName = (bi.getToolProviderClassDotName() != null
                     ? bi.getToolProviderClassDotName().toString()
+                    : null);
+
+            String toolCallPolicySupplierClassName = (bi.getToolCallPolicyClassDotName() != null
+                    ? bi.getToolCallPolicyClassDotName().toString()
                     : null);
 
             String toolSearchStrategySupplierClassName = (bi.getToolSearchStrategyClassDotName() != null
@@ -1447,7 +1465,8 @@ public class AiServicesProcessor {
                                     bi.isShouldThrowExceptionOnEventError(),
                                     defaultMemoryIdProviderClassName,
                                     bi.getSkillNames(),
-                                    registerInvocationSummaryListener)))
+                                    registerInvocationSummaryListener,
+                                    toolCallPolicySupplierClassName)))
                     .setRuntimeInit()
                     .addQualifier()
                     .annotation(LangChain4jDotNames.QUARKUS_AI_SERVICE_CONTEXT_QUALIFIER).addValue("value", serviceClassName)
@@ -1575,6 +1594,17 @@ public class AiServicesProcessor {
                 allToolSearchStrategies.add(toolSearchStrategy);
             }
 
+            if (RegisterAiService.BeanIfExistsToolCallPolicySupplier.class.getName()
+                    .equals(toolCallPolicySupplierClassName)) {
+                configurator.addInjectionPoint(ParameterizedType.create(DotNames.CDI_INSTANCE,
+                        new Type[] { ClassType.create(LangChain4jDotNames.TOOL_CALL_POLICY) }, null));
+                needsToolCallPolicyBean = true;
+            } else if (toolCallPolicySupplierClassName != null) {
+                DotName toolCallPolicySupplier = DotName.createSimple(toolCallPolicySupplierClassName);
+                configurator.addInjectionPoint(ClassType.create(toolCallPolicySupplier));
+                allToolCallPolicySuppliers.add(toolCallPolicySupplier);
+            }
+
             configurator
                     .addInjectionPoint(ParameterizedType.create(DotNames.CDI_INSTANCE,
                             new Type[] { ClassType.create(OutputGuardrail.class) }, null))
@@ -1619,6 +1649,12 @@ public class AiServicesProcessor {
         }
         if (!allToolSearchStrategies.isEmpty()) {
             unremovableProducer.produce(UnremovableBeanBuildItem.beanTypes(allToolSearchStrategies));
+        }
+        if (needsToolCallPolicyBean) {
+            unremovableProducer.produce(UnremovableBeanBuildItem.beanTypes(LangChain4jDotNames.TOOL_CALL_POLICY));
+        }
+        if (!allToolCallPolicySuppliers.isEmpty()) {
+            unremovableProducer.produce(UnremovableBeanBuildItem.beanTypes(allToolCallPolicySuppliers));
         }
         if (!allToolNames.isEmpty()) {
             unremovableProducer.produce(UnremovableBeanBuildItem.beanTypes(allToolNames));

@@ -19,6 +19,7 @@ public final class DeclarativeAiServiceBuildItem extends MultiBuildItem {
     private final List<ClassInfo> toolClassInfos;
     private final DotName toolProviderClassDotName;
     private final DotName toolSearchStrategyClassDotName;
+    private final DotName toolCallPolicyClassDotName;
     private final DotName toolHallucinationStrategyClassDotName;
 
     private final DotName chatMemoryProviderSupplierClassDotName;
@@ -81,7 +82,9 @@ public final class DeclarativeAiServiceBuildItem extends MultiBuildItem {
             boolean makeDefaultBean, boolean shouldThrowExceptionOnEventError,
             DotName chatMemoryFlushStrategySupplierClassDotName,
             List<String> skillNames,
-            boolean hasMethodLevelSkills) {
+            boolean hasMethodLevelSkills,
+            DotName toolCallPolicyClassDotName) {
+        this.toolCallPolicyClassDotName = toolCallPolicyClassDotName;
         this.serviceClassInfo = serviceClassInfo;
         this.chatLanguageModelSupplierClassDotName = chatLanguageModelSupplierClassDotName;
         this.streamingChatLanguageModelSupplierClassDotName = streamingChatLanguageModelSupplierClassDotName;
@@ -183,6 +186,13 @@ public final class DeclarativeAiServiceBuildItem extends MultiBuildItem {
 
     public DotName getToolProviderClassDotName() {
         return toolProviderClassDotName;
+    }
+
+    /**
+     * The supplier of the tool call policy, or {@code null} when the AI service has none.
+     */
+    public DotName getToolCallPolicyClassDotName() {
+        return toolCallPolicyClassDotName;
     }
 
     public DotName getToolSearchStrategyClassDotName() {
