@@ -1627,6 +1627,12 @@ public class AiServiceMethodImplementationSupport {
         }
 
         if (hasChatMemoryProvider) {
+            // a resume method continues the conversation of the method that suspended, so without a @MemoryId it
+            // uses the default memory id of that method
+            ToolApprovalResponse toolApprovalResponse = ToolApprovalSupport.toolApprovalResponse(methodArgs);
+            if (toolApprovalResponse != null) {
+                createInfo = ToolApprovalSupport.suspendedMethod(createInfo, toolApprovalResponse);
+            }
             String perServiceSuffix = createInfo.getSharedMemoryName().isPresent()
                     ? sharedMemoryIdSuffix(createInfo.getSharedMemoryName().get())
                     : memoryIdSuffix(createInfo.getInterfaceName(), createInfo.getMethodName());
