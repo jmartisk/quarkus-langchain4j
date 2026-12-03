@@ -27,6 +27,7 @@ import dev.langchain4j.service.tool.policy.ToolApprovalRequest;
 import dev.langchain4j.service.tool.policy.ToolApprovalResponse;
 import dev.langchain4j.service.tool.policy.ToolCallPolicy;
 import io.quarkiverse.langchain4j.memory.HistoryViewChatMemory;
+import io.quarkiverse.langchain4j.runtime.AiServicesRecorder;
 import io.quarkiverse.langchain4j.runtime.tool.QuarkusToolExecutor;
 import io.quarkiverse.langchain4j.runtime.tool.ToolMethodCreateInfo;
 import io.quarkiverse.langchain4j.runtime.types.TypeUtil;
@@ -129,6 +130,26 @@ public final class ToolApprovalSupport {
     }
 
     /**
+     * The AI service method that suspended the invocation which a resume method resumes: the resumed invocation calls
+     * the tools of that method (the ones of its {@code @ToolBox} or of its MCP clients), not the ones of the resume
+     * method. Falls back to the resume method when the suspension names no method of the AI service; the resume then
+     * fails when the response is checked against the chat memory.
+     */
+    static AiServiceMethodCreateInfo suspendedMethod(AiServiceMethodCreateInfo resumeMethod, ToolApprovalResponse response) {
+        String suspendedMethodKey = response.toolApprovalRequest().suspendedMethodKey();
+        AiServiceClassCreateInfo classCreateInfo = AiServicesRecorder.getMetadata().get(resumeMethod.getInterfaceName());
+        if (classCreateInfo != null) {
+            for (AiServiceMethodCreateInfo method : classCreateInfo.methodMap().values()) {
+                if (methodKey(method).equals(suspendedMethodKey)) {
+                    AiServicesRecorder.populateToolMetadata(method);
+                    return method;
+                }
+            }
+        }
+        return resumeMethod;
+    }
+
+    /**
      * The {@link ToolApprovalResponse} argument of a resume method, or {@code null} for any other method.
      */
     static ToolApprovalResponse toolApprovalResponse(Object[] methodArgs) {
@@ -228,9 +249,14 @@ public final class ToolApprovalSupport {
         /** Called instead of the completion handler when the invocation suspends. */
         volatile Consumer<ToolApprovalRequest> suspendHandler;
 
-        Streaming(Map<String, AiServiceTool> providedTools, ToolApprovalResponse response) {
+        /** The method whose tools the invocation uses, and which a suspension names. */
+        final AiServiceMethodCreateInfo toolsMethod;
+
+        Streaming(Map<String, AiServiceTool> providedTools, ToolApprovalResponse response,
+                AiServiceMethodCreateInfo toolsMethod) {
             this.providedTools = providedTools;
             this.response = response;
+            this.toolsMethod = toolsMethod;
         }
     }
 

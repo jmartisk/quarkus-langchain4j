@@ -218,7 +218,7 @@ public class McpRecorder {
     }
 
     public Function<SyntheticCreationalContext<ToolProvider>, ToolProvider> toolProviderFunction(
-            Set<String> mcpClientNames) {
+            Set<String> mcpClientNames, Map<String, McpToolApproval> toolApproval) {
         return new Function<>() {
             @Override
             public ToolProvider apply(SyntheticCreationalContext<ToolProvider> context) {
@@ -228,7 +228,7 @@ public class McpRecorder {
                     clients.put(mcpClientName, context.getInjectedReference(McpClient.class, qualifier));
                 }
                 boolean exposeResourcesAsTools = mcpRuntimeConfiguration.getValue().exposeResourcesAsTools().orElse(false);
-                return new QuarkusMcpToolProvider(clients, exposeResourcesAsTools);
+                return new QuarkusMcpToolProvider(clients, exposeResourcesAsTools, toolApproval);
             }
         };
     }

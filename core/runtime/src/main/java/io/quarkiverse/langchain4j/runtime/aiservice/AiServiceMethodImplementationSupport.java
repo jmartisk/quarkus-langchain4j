@@ -331,11 +331,15 @@ public class AiServiceMethodImplementationSupport {
         boolean needsMemorySeed = !resuming && needsMemorySeed(context, memoryId); // we need to know figure this out before we add
         // the system and user message
 
-        boolean hasMethodSpecificTools = methodCreateInfo.getToolClassInfo() != null
-                && !methodCreateInfo.getToolClassInfo().isEmpty();
-        List<ToolSpecification> toolSpecifications = hasMethodSpecificTools ? methodCreateInfo.getToolSpecifications()
+        // a resumed invocation continues the method that suspended, with the tools of that method
+        AiServiceMethodCreateInfo toolsMethod = resuming
+                ? ToolApprovalSupport.suspendedMethod(methodCreateInfo, toolApprovalResponse)
+                : methodCreateInfo;
+        boolean hasMethodSpecificTools = toolsMethod.getToolClassInfo() != null
+                && !toolsMethod.getToolClassInfo().isEmpty();
+        List<ToolSpecification> toolSpecifications = hasMethodSpecificTools ? toolsMethod.getToolSpecifications()
                 : context.toolService.toolSpecifications();
-        Map<String, ToolExecutor> toolExecutors = hasMethodSpecificTools ? methodCreateInfo.getToolExecutors()
+        Map<String, ToolExecutor> toolExecutors = hasMethodSpecificTools ? toolsMethod.getToolExecutors()
                 : context.toolService.toolExecutors();
         Map<String, ReturnBehavior> toolReturnBehaviors = new HashMap<>();
         // the tools as their tool providers described them: they say whether a tool requires approval
@@ -349,7 +353,7 @@ public class AiServiceMethodImplementationSupport {
                 continue;
             }
             ToolProviderRequest request = new QuarkusToolProviderRequest(invocationContext, userMessage,
-                    methodCreateInfo.getMcpClientNames());
+                    toolsMethod.getMcpClientNames());
             ToolProviderResult result = toolProvider.provideTools(request);
             for (AiServiceTool tool : result.aiServiceTools()) {
                 toolReturnBehaviors.put(tool.name(), tool.returnBehavior());
@@ -365,10 +369,10 @@ public class AiServiceMethodImplementationSupport {
                 .toList();
         DynamicToolProviders dynamicToolProviders = dynamicProviders.isEmpty() ? null
                 : new DynamicToolProviders(dynamicProviders, invocationContext, userMessage,
-                        methodCreateInfo.getMcpClientNames());
+                        toolsMethod.getMcpClientNames());
 
         // @Skills annotation support — resolve per-method or class-level skills
-        List<String> effectiveSkillNames = methodCreateInfo.getSkillNames();
+        List<String> effectiveSkillNames = toolsMethod.getSkillNames();
         if (effectiveSkillNames == null && context instanceof QuarkusAiServiceContext) {
             effectiveSkillNames = ((QuarkusAiServiceContext) context).classLevelSkillNames;
         }
@@ -376,7 +380,7 @@ public class AiServiceMethodImplementationSupport {
         if (effectiveSkillNames != null) {
             SkillsConfigurator configurator = Arc.container().select(SkillsConfigurator.class).get();
             ToolProviderRequest skillsRequest = new QuarkusToolProviderRequest(invocationContext, userMessage,
-                    methodCreateInfo.getMcpClientNames());
+                    toolsMethod.getMcpClientNames());
             ToolProviderResult skillsResult = configurator.createToolProvider(effectiveSkillNames)
                     .provideTools(skillsRequest);
             for (ToolSpecification spec : skillsResult.tools().keySet()) {
@@ -389,11 +393,14 @@ public class AiServiceMethodImplementationSupport {
         // Whether a tool call of this invocation can need a decision before it runs. The calls are then decided by
         // the upstream ToolService (tool call policy and tools that require approval), round by round.
         boolean toolsRequireApproval = ToolApprovalSupport.anyRequiresApproval(toolExecutors);
-        if (toolsRequireApproval) {
+        boolean providedToolsRequireApproval = ToolApprovalSupport.anyRequiresApproval(providedTools.values());
+        // The tools of a tool provider are only known now. When one of them requires approval and the method cannot
+        // return a suspension, the ToolService fails the round of such a call.
+        if (toolsRequireApproval || (providedToolsRequireApproval && chatMemory != null
+                && ToolApprovalSupport.canReturnSuspension(methodCreateInfo.getReturnType()))) {
             context.suspendForMarkedTools();
         }
-        boolean toolApprovalActive = toolsRequireApproval || context.hasToolCallPolicy()
-                || ToolApprovalSupport.anyRequiresApproval(providedTools.values());
+        boolean toolApprovalActive = toolsRequireApproval || context.hasToolCallPolicy() || providedToolsRequireApproval;
         if (toolApprovalActive && !resuming && chatMemory != null) {
             // a new message while tool calls wait for approval: fails before anything else sees the message
             ToolApprovalMarker.ensureNoSuspendedRound(committableChatMemory.messages(), memoryId);
@@ -487,7 +494,7 @@ public class AiServiceMethodImplementationSupport {
                 // the upstream TokenStream decides about the calls itself: it needs to know the tools, and the
                 // method to name in a suspension
                 tokenStreamToolServiceContext = ToolApprovalSupport.toolServiceContext(toolSpecifications, toolExecutors,
-                        toolReturnBehaviors, providedTools, methodCreateInfo, new CopyOnWriteArrayList<>())
+                        toolReturnBehaviors, providedTools, toolsMethod, new CopyOnWriteArrayList<>())
                         .toBuilder()
                         .dynamicToolProviders(dynamicToolProviders != null ? dynamicToolProviders.providers() : null)
                         .build();
@@ -551,7 +558,8 @@ public class AiServiceMethodImplementationSupport {
                             || toolApprovalActive,
                     isRunningOnWorkerThread,
                     methodCreateInfo, methodArgs,
-                    toolApprovalActive ? new ToolApprovalSupport.Streaming(providedTools, toolApprovalResponse) : null);
+                    toolApprovalActive ? new ToolApprovalSupport.Streaming(providedTools, toolApprovalResponse, toolsMethod)
+                            : null);
 
             if (hasUpstreamGuardrails) {
                 stream = stream.filter(o -> o instanceof ChatEvent)
@@ -631,7 +639,7 @@ public class AiServiceMethodImplementationSupport {
         ChatResponse response;
         if (resuming) {
             ToolServiceContext toolServiceContext = ToolApprovalSupport.toolServiceContext(toolSpecifications,
-                    toolExecutors, toolReturnBehaviors, providedTools, methodCreateInfo, callsOfTheTurn);
+                    toolExecutors, toolReturnBehaviors, providedTools, toolsMethod, callsOfTheTurn);
             AiMessage suspendedAiMessage = ToolApprovalSupport.takeOffSuspension(context, toolApprovalResponse, chatMemory,
                     committableChatMemory, toolServiceContext, memoryId, resume);
             ToolService.recordCallsOfTheTurn(toolServiceContext,
@@ -683,7 +691,7 @@ public class AiServiceMethodImplementationSupport {
             resumedRound = null;
             if (!resumedRoundIteration && toolApprovalActive && aiMessage.hasToolExecutionRequests()) {
                 ToolServiceContext toolServiceContext = ToolApprovalSupport.toolServiceContext(toolSpecifications,
-                        toolExecutors, toolReturnBehaviors, providedTools, methodCreateInfo, callsOfTheTurn);
+                        toolExecutors, toolReturnBehaviors, providedTools, toolsMethod, callsOfTheTurn);
                 Optional<ToolCallPolicy> toolCallPolicy = context.toolService.toolCallPolicy(toolServiceContext);
                 if (toolCallPolicy.isPresent()) {
                     round = context.toolService.startRound(toolServiceContext, invocationContext,

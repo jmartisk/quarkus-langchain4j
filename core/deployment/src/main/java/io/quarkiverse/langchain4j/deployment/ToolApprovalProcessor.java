@@ -21,6 +21,7 @@ import org.jboss.jandex.Type;
 import dev.langchain4j.invocation.InvocationParameters;
 import dev.langchain4j.model.chat.request.ChatRequestParameters;
 import dev.langchain4j.service.IllegalConfigurationException;
+import io.quarkiverse.langchain4j.deployment.items.MethodRequiringToolApprovalBuildItem;
 import io.quarkiverse.langchain4j.deployment.items.ToolMethodBuildItem;
 import io.quarkus.arc.deployment.ValidationPhaseBuildItem.ValidationErrorBuildItem;
 import io.quarkus.deployment.annotations.BuildProducer;
@@ -40,6 +41,7 @@ public class ToolApprovalProcessor {
 
     @BuildStep
     void validateToolApproval(List<DeclarativeAiServiceBuildItem> aiServices, List<ToolMethodBuildItem> toolMethods,
+            List<MethodRequiringToolApprovalBuildItem> methodsRequiringToolApproval,
             BuildProducer<ValidationErrorBuildItem> validationErrors) {
         // the names of the tools that require approval, by the class that declares them
         Map<String, List<String>> toolsRequiringApproval = new HashMap<>();
@@ -54,16 +56,27 @@ public class ToolApprovalProcessor {
             }
         }
 
+        // what other extensions say requires approval, by AI service method
+        Map<String, String> otherToolsRequiringApproval = new HashMap<>();
+        for (MethodRequiringToolApprovalBuildItem item : methodsRequiringToolApproval) {
+            otherToolsRequiringApproval.putIfAbsent(methodId(item.getMethod()), item.getTools());
+        }
+
         for (DeclarativeAiServiceBuildItem aiService : aiServices) {
             try {
-                validate(aiService, toolsRequiringApproval);
+                validate(aiService, toolsRequiringApproval, otherToolsRequiringApproval);
             } catch (IllegalConfigurationException e) {
                 validationErrors.produce(new ValidationErrorBuildItem(e));
             }
         }
     }
 
-    private static void validate(DeclarativeAiServiceBuildItem aiService, Map<String, List<String>> toolsRequiringApproval) {
+    private static String methodId(MethodInfo method) {
+        return method.declaringClass().name() + "#" + method.name() + method.descriptor();
+    }
+
+    private static void validate(DeclarativeAiServiceBuildItem aiService, Map<String, List<String>> toolsRequiringApproval,
+            Map<String, String> otherToolsRequiringApproval) {
         ClassInfo serviceClass = aiService.getServiceClassInfo();
         Set<String> serviceToolClasses = new HashSet<>();
         for (ClassInfo toolClass : aiService.getToolClassInfos()) {
@@ -83,12 +96,17 @@ public class ToolApprovalProcessor {
                 continue;
             }
             String toolRequiringApproval = toolRequiringApproval(method, serviceToolClasses, toolsRequiringApproval);
+            if (toolRequiringApproval != null) {
+                toolRequiringApproval = "the tool '" + toolRequiringApproval + "'";
+            } else {
+                toolRequiringApproval = otherToolsRequiringApproval.get(methodId(method));
+            }
             if (toolRequiringApproval == null) {
                 continue;
             }
             if (!canReturnSuspension(method.returnType())) {
                 throw illegalConfiguration(
-                        "The AI service method '%s#%s' can call the tool '%s', which requires approval, so its invocation "
+                        "The AI service method '%s#%s' can call %s, which requires approval, so its invocation "
                                 + "can suspend, but it returns %s, which cannot carry the tool calls to approve. Return "
                                 + "Result<T>, TokenStream, or Multi<ChatEvent>",
                         serviceClass.name(), method.name(), toolRequiringApproval, method.returnType());
@@ -104,7 +122,7 @@ public class ToolApprovalProcessor {
         }
         if (resumeMethods.isEmpty()) {
             throw illegalConfiguration(
-                    "The AI service method '%s#%s' can call the tool '%s', which requires approval, so its invocation can "
+                    "The AI service method '%s#%s' can call %s, which requires approval, so its invocation can "
                             + "suspend, but the AI service has no method to resume a suspended invocation: add a method that "
                             + "takes a ToolApprovalResponse, for example 'Result<String> resume(@MemoryId Object "
                             + "memoryId, ToolApprovalResponse response)'",
@@ -112,7 +130,7 @@ public class ToolApprovalProcessor {
         }
         if (aiService.getChatMemoryProviderSupplierClassDotName() == null) {
             throw illegalConfiguration(
-                    "The AI service '%s' can call the tool '%s', which requires approval, but it has no chat memory: the "
+                    "The AI service '%s' can call %s, which requires approval, but it has no chat memory: the "
                             + "chat memory keeps the tool calls that wait for approval until the invocation is resumed",
                     serviceClass.name(), suspendingTool);
         }

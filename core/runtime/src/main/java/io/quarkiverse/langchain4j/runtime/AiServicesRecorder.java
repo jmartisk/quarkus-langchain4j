@@ -94,7 +94,7 @@ public class AiServicesRecorder {
         return methodCreateInfo;
     }
 
-    private static void populateToolMetadata(AiServiceMethodCreateInfo methodCreateInfo) {
+    public static void populateToolMetadata(AiServiceMethodCreateInfo methodCreateInfo) {
         Map<String, AnnotationLiteral<?>> toolsClassInfo = methodCreateInfo.getToolClassInfo();
         if ((toolsClassInfo != null) && !toolsClassInfo.isEmpty()) {
             // we need to make sure we populate toolSpecifications and toolExecutors only the first time the method is called

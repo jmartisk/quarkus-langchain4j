@@ -714,7 +714,7 @@ public class QuarkusAiServiceStreamingResponseHandler implements StreamingChatRe
 
     private ToolServiceContext toolServiceContext() {
         return ToolApprovalSupport.toolServiceContext(toolSpecifications, toolExecutors, toolReturnBehaviors,
-                toolApproval.providedTools, methodCreateInfo, toolApproval.callsOfTheTurn);
+                toolApproval.providedTools, toolApproval.toolsMethod, toolApproval.callsOfTheTurn);
     }
 
     /**
