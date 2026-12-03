@@ -37,6 +37,7 @@ import io.quarkus.deployment.annotations.BuildStep;
 public class ToolApprovalProcessor {
 
     private static final DotName INVOCATION_PARAMETERS = DotName.createSimple(InvocationParameters.class);
+    private static final Type STRING = Type.create(DotName.createSimple(String.class), Type.Kind.CLASS);
     private static final DotName CHAT_REQUEST_PARAMETERS = DotName.createSimple(ChatRequestParameters.class);
 
     @BuildStep
@@ -84,6 +85,7 @@ public class ToolApprovalProcessor {
         }
 
         List<MethodInfo> resumeMethods = new ArrayList<>();
+        List<MethodInfo> suspendingMethods = new ArrayList<>();
         MethodInfo suspendingMethod = null;
         String suspendingTool = null;
         for (MethodInfo method : serviceClass.methods()) {
@@ -111,6 +113,7 @@ public class ToolApprovalProcessor {
                                 + "Result<T>, TokenStream, or Multi<ChatEvent>",
                         serviceClass.name(), method.name(), toolRequiringApproval, method.returnType());
             }
+            suspendingMethods.add(method);
             if (suspendingMethod == null) {
                 suspendingMethod = method;
                 suspendingTool = toolRequiringApproval;
@@ -133,6 +136,25 @@ public class ToolApprovalProcessor {
                     "The AI service '%s' can call %s, which requires approval, but it has no chat memory: the "
                             + "chat memory keeps the tool calls that wait for approval until the invocation is resumed",
                     serviceClass.name(), suspendingTool);
+        }
+        // the response format and the output guardrails of the method that suspended apply when it is resumed, so
+        // the resume method must return what they produce
+        for (MethodInfo method : suspendingMethods) {
+            boolean resumable = false;
+            for (MethodInfo resumeMethod : resumeMethods) {
+                if (contentType(resumeMethod.returnType()).equals(contentType(method.returnType()))) {
+                    resumable = true;
+                    break;
+                }
+            }
+            if (!resumable) {
+                throw illegalConfiguration(
+                        "The AI service method '%s#%s' can suspend for the approval of tool calls and returns %s, but no "
+                                + "method of the AI service that takes a ToolApprovalResponse returns the same type: a "
+                                + "resume method returns what the method that suspended returns, in any mode (Result<T> "
+                                + "for a value, and for text also TokenStream or Multi<ChatEvent>)",
+                        serviceClass.name(), method.name(), method.returnType());
+            }
         }
     }
 
@@ -201,6 +223,17 @@ public class ToolApprovalProcessor {
             }
         }
         return null;
+    }
+
+    /**
+     * What an invocation that can suspend returns, without the mode around it: {@code T} of {@code Result<T>}, and text
+     * for a streamed result.
+     */
+    private static Type contentType(Type returnType) {
+        if (LangChain4jDotNames.RESULT.equals(returnType.name()) && returnType.kind() == Type.Kind.PARAMETERIZED_TYPE) {
+            return returnType.asParameterizedType().arguments().get(0);
+        }
+        return STRING;
     }
 
     /**

@@ -112,6 +112,22 @@ public class StreamedToolApprovalTest {
                 .isEqualTo("[getBalance: 1250 EUR][transferMoney: Transferred 50 EUR to Bob]");
     }
 
+    @Test
+    @ActivateRequestContext
+    void aResumeMethodCanReturnAnotherKindOfStream() throws Exception {
+        List<ChatEvent> suspended = assistant.chat("cross", "Send 50 EUR to Bob").collect().asList().await().indefinitely();
+        ToolApprovalRequest request = ((ChatEvent.ToolApprovalRequestedEvent) suspended.get(suspended.size() - 1))
+                .getToolApprovalRequest();
+
+        // chat() returns a Multi, and is resumed as a TokenStream
+        Object resumed = run(assistant.resumeTokens("cross", request.approveAll()));
+
+        assertThat(BankTools.CALLS).containsExactly("getBalance", "transferMoney");
+        assertThat(resumed).isInstanceOf(ChatResponse.class);
+        assertThat(((ChatResponse) resumed).aiMessage().text())
+                .isEqualTo("[getBalance: 1250 EUR][transferMoney: Transferred 50 EUR to Bob]");
+    }
+
     /**
      * Starts the stream and returns what ends it: the complete response, or the tool calls to approve.
      */

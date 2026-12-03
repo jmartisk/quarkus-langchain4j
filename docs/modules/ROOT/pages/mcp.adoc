@@ -346,6 +346,7 @@ if (request != null) {
 ----
 
 A method that uses such a client must return `Result<T>`, `TokenStream` or `Multi<ChatEvent>`, and its AI service needs a chat memory and a method that takes a `ToolApprovalResponse`.
+That resume method returns the same type as the method that suspended (`Result<String>`, `TokenStream` and `Multi<ChatEvent>` all count as text), and the response format and the output guardrails of the method that suspended apply to the resumed invocation.
 The property is fixed at build time, so the build fails when one of these is missing.
 
 [WARNING]

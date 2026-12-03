@@ -283,6 +283,40 @@ public final class ToolApprovalSupport {
     }
 
     /**
+     * A resume method returns what the method that suspended returns, in its own mode: it chooses between a blocking
+     * and a streamed result, while the response format and the output guardrails are the ones of the method that
+     * suspended, and they produce that method's type.
+     */
+    static void ensureSameContent(AiServiceMethodCreateInfo resumeMethod, AiServiceMethodCreateInfo suspendedMethod) {
+        if (resumeMethod == suspendedMethod) {
+            return;
+        }
+        java.lang.reflect.Type resumeContent = contentType(resumeMethod.getReturnType());
+        java.lang.reflect.Type suspendedContent = contentType(suspendedMethod.getReturnType());
+        if (!resumeContent.equals(suspendedContent)) {
+            throw IllegalConfigurationException.illegalConfiguration(
+                    "The AI service method '%s#%s' cannot resume an invocation of '%s': it returns %s, but '%s' returns "
+                            + "%s. Return the same type, in any mode (Result<T>, TokenStream or Multi<ChatEvent>)",
+                    resumeMethod.getInterfaceName(), resumeMethod.getMethodName(), suspendedMethod.getMethodName(),
+                    resumeContent.getTypeName(), suspendedMethod.getMethodName(), suspendedContent.getTypeName());
+        }
+    }
+
+    /**
+     * What an invocation that can suspend returns, without the mode around it: {@code T} of {@code Result<T>}, and text
+     * for a streamed result.
+     */
+    static java.lang.reflect.Type contentType(java.lang.reflect.Type returnType) {
+        if (TypeUtil.isResult(returnType) && returnType instanceof ParameterizedType parameterized) {
+            return parameterized.getActualTypeArguments()[0];
+        }
+        if (TypeUtil.isTokenStream(returnType) || TypeUtil.isMultiOrFlowPublisher(returnType)) {
+            return String.class;
+        }
+        return returnType;
+    }
+
+    /**
      * Starts the resume: checks that the response answers the round that the conversation is suspended at, and takes the
      * suspension off the chat memory, before any call runs. A suspended round can be resumed only once, also when this resume
      * fails later.
