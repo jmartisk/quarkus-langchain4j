@@ -10,9 +10,9 @@ import java.util.function.Function;
 
 import dev.langchain4j.agent.tool.ToolSource;
 import dev.langchain4j.agent.tool.ToolSpecification;
+import dev.langchain4j.mcp.McpToolCallPolicy;
 import dev.langchain4j.mcp.McpToolProvider;
 import dev.langchain4j.mcp.client.McpClient;
-import dev.langchain4j.mcp.client.McpToolMetadataKeys;
 import dev.langchain4j.mcp.resourcesastools.DefaultMcpResourcesAsToolsPresenter;
 import dev.langchain4j.service.tool.AiServiceTool;
 import dev.langchain4j.service.tool.ToolProviderRequest;
@@ -106,25 +106,13 @@ public class QuarkusMcpToolProvider extends McpToolProvider {
         for (String clientName : clientNames) {
             McpToolApproval approval = toolApproval.get(clientName);
             if (approval == McpToolApproval.ALWAYS
-                    || (approval == McpToolApproval.SIDE_EFFECTS && mayHaveSideEffects(tool.toolSpecification()))) {
+                    || (approval == McpToolApproval.SIDE_EFFECTS
+                            // the rule of McpToolCallPolicy.requireApprovalForSideEffects()
+                            && McpToolCallPolicy.hasSideEffectsToApprove(tool.toolSpecification()))) {
                 return true;
             }
         }
         return false;
-    }
-
-    /**
-     * Whether a call of the tool may change something, as far as its MCP server says. Decides like
-     * {@code McpToolCallPolicy.requireApprovalForSideEffects()} of LangChain4j: a hint that the server does not send
-     * has the default of the MCP specification, which is the careful one.
-     */
-    static boolean mayHaveSideEffects(ToolSpecification toolSpecification) {
-        Map<String, Object> metadata = toolSpecification.metadata();
-        if (Boolean.TRUE.equals(metadata.get(McpToolMetadataKeys.READ_ONLY_HINT))) {
-            return false;
-        }
-        return !(Boolean.FALSE.equals(metadata.get(McpToolMetadataKeys.DESTRUCTIVE_HINT))
-                && Boolean.FALSE.equals(metadata.get(McpToolMetadataKeys.OPEN_WORLD_HINT)));
     }
 
     private static class AlwaysTrueMcpClientToolSpecificationBiPredicate
