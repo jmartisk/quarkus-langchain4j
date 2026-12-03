@@ -48,7 +48,6 @@ public class QuarkusAiServiceContext extends AiServiceContext {
      * The tool call policy of the application, which decides about the tool calls before they run, or {@code null}.
      */
     private ToolCallPolicy toolCallPolicy;
-    private volatile boolean pausesForMarkedTools;
     public List<String> classLevelSkillNames;
 
     private boolean hasChatMemoryProvider;
@@ -81,7 +80,6 @@ public class QuarkusAiServiceContext extends AiServiceContext {
     public void toolCallPolicy(ToolCallPolicy toolCallPolicy) {
         this.toolCallPolicy = toolCallPolicy;
         this.toolService.toolCallPolicy(toolCallPolicy);
-        this.pausesForMarkedTools = false;
     }
 
     public boolean hasToolCallPolicy() {
@@ -96,21 +94,12 @@ public class QuarkusAiServiceContext extends AiServiceContext {
      * Tells the {@link ToolService} that an invocation of this AI service can pause, because one of its {@code @Tool}
      * methods requires approval.
      * <p>
-     * The {@link ToolService} only pauses for the tools that are registered on it as {@code AiServiceTool}s, or when
-     * its policy can require approval. The tools of a Quarkus AI service are not registered that way (the ones of a
-     * {@code @ToolBox} are not even tools of the service), so the policy says it instead.
+     * The {@link ToolService} otherwise only knows the tools that are registered on it as {@code AiServiceTool}s, which
+     * the tools of a Quarkus AI service are not (the ones of a {@code @ToolBox} are not even tools of the service).
+     * What a method needs to pause was validated when the application was built.
      */
     public void pauseForMarkedTools() {
-        if (!pausesForMarkedTools) {
-            synchronized (this) {
-                if (!pausesForMarkedTools) {
-                    if (toolCallPolicy == null || !toolCallPolicy.canRequireApproval()) {
-                        toolService.toolCallPolicy(new ToolApprovalSupport.PausingPolicy(toolCallPolicy));
-                    }
-                    pausesForMarkedTools = true;
-                }
-            }
-        }
+        toolService.toolApprovalEnabled(true);
     }
 
     public boolean hasChatMemoryProvider() {

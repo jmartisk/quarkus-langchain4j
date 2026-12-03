@@ -465,7 +465,7 @@ public class QuarkusAiServiceStreamingResponseHandler implements StreamingChatRe
             executeTools(new Runnable() {
                 @Override
                 public void run() {
-                    runToolRound(completeResponse, aiMessage, null, null);
+                    runToolRound(completeResponse, aiMessage, null);
                 }
             }, context.executeToolsConcurrently && aiMessage.toolExecutionRequests().size() > 1);
         } else {
@@ -522,10 +522,8 @@ public class QuarkusAiServiceStreamingResponseHandler implements StreamingChatRe
      *
      * @param resumedRound the round that paused, with each of its calls decided, when the invocation resumes;
      *        {@code null} for a response the model just gave
-     * @param resumedCallsThatRun which calls of the resumed round run
      */
-    private void runToolRound(ChatResponse completeResponse, AiMessage aiMessage, ToolExecutionRound resumedRound,
-            boolean[] resumedCallsThatRun) {
+    private void runToolRound(ChatResponse completeResponse, AiMessage aiMessage, ToolExecutionRound resumedRound) {
         if (isCancelled()) {
             shutdown();
             return;
@@ -538,7 +536,6 @@ public class QuarkusAiServiceStreamingResponseHandler implements StreamingChatRe
         // the response is stored, so that a paused response is stored with its mark. The round then runs each call
         // as decided. A resumed round was decided when it paused, and its response is already in the chat memory.
         ToolExecutionRound round = resumedRound;
-        boolean[] callsThatRun = resumedCallsThatRun;
         if (resumedRound == null && toolApproval != null) {
             ToolServiceContext toolServiceContext = toolServiceContext();
             Optional<ToolCallPolicy> toolCallPolicy = context.toolService.toolCallPolicy(toolServiceContext);
@@ -556,7 +553,6 @@ public class QuarkusAiServiceStreamingResponseHandler implements StreamingChatRe
                     emitToolApprovalRequest(pause.get());
                     return;
                 }
-                callsThatRun = ToolApprovalSupport.callsThatRun(decidedCalls);
             }
         }
         if (resumedRound == null) {
@@ -617,7 +613,8 @@ public class QuarkusAiServiceStreamingResponseHandler implements StreamingChatRe
                 }
             }
 
-            if (callsThatRun == null || callsThatRun[toolIndex]) {
+            // a call that was denied or rejected, or whose tool changed since it was decided, gets a result without running
+            if (round == null || !round.isNotRun(toolExecutionRequest)) {
                 fireToolExecutedEvent(toolExecutionRequest, toolExecutionResult);
             }
             rawToolResults.add(toolExecutionResult);
@@ -740,8 +737,7 @@ public class QuarkusAiServiceStreamingResponseHandler implements StreamingChatRe
                             context.eventListenerRegistrar);
                     context.toolService.applyApprovals(round, pausedAiMessage.toolExecutionRequests(), response,
                             invocationContext, context.eventListenerRegistrar);
-                    runToolRound(ChatResponse.builder().aiMessage(pausedAiMessage).build(), pausedAiMessage, round,
-                            ToolApprovalSupport.callsThatRun(response));
+                    runToolRound(ChatResponse.builder().aiMessage(pausedAiMessage).build(), pausedAiMessage, round);
                 } catch (RuntimeException | Error failure) {
                     if (!(failure instanceof VirtualMachineError)) {
                         // the pause is off: no call of the resumed response may stay without a result

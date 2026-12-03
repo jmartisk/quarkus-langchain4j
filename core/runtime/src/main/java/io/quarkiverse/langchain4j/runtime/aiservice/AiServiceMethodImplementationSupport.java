@@ -396,7 +396,7 @@ public class AiServiceMethodImplementationSupport {
                 || ToolApprovalSupport.anyRequiresApproval(providedTools.values());
         if (toolApprovalActive && !resuming && chatMemory != null) {
             // a new message while tool calls wait for approval: fails before anything else sees the message
-            ToolApprovalMarker.ensureNoPausedRound(committableChatMemory.messages(), memoryId);
+            ToolApprovalMarker.ensureNoSuspendedRound(committableChatMemory.messages(), memoryId);
         }
 
         AugmentationResult augmentationResult = null;
@@ -493,7 +493,7 @@ public class AiServiceMethodImplementationSupport {
                         .build();
                 if (resuming) {
                     // fails before the stream is started when the response does not answer the pause
-                    ToolApprovalMarker.pausedReplyAnsweredBy(toolApprovalResponse, messagesToSend, memoryId);
+                    ToolApprovalMarker.suspendedReplyAnsweredBy(toolApprovalResponse, messagesToSend, memoryId);
                     context.toolService.ensureResumable(toolApprovalResponse, tokenStreamToolServiceContext);
                     ToolService.recordCallsOfTheTurn(tokenStreamToolServiceContext,
                             ToolCallPolicyUtils.callsSinceTheUserMessage(messagesToSend));
@@ -628,7 +628,6 @@ public class AiServiceMethodImplementationSupport {
         // not null in the first iteration of the loop below when the invocation resumes: the round that paused, with
         // each of its calls decided
         ToolExecutionRound resumedRound = null;
-        boolean[] resumedCallsThatRun = null;
         ChatResponse response;
         if (resuming) {
             ToolServiceContext toolServiceContext = ToolApprovalSupport.toolServiceContext(toolSpecifications,
@@ -641,7 +640,6 @@ public class AiServiceMethodImplementationSupport {
                     context.eventListenerRegistrar);
             context.toolService.applyApprovals(resumedRound, pausedAiMessage.toolExecutionRequests(),
                     toolApprovalResponse, invocationContext, context.eventListenerRegistrar);
-            resumedCallsThatRun = ToolApprovalSupport.callsThatRun(toolApprovalResponse);
             // the paused invocation reported the response that held the calls
             response = ChatResponse.builder().aiMessage(pausedAiMessage).build();
         } else {
@@ -682,9 +680,7 @@ public class AiServiceMethodImplementationSupport {
             // decided. A resumed round was decided when it paused, and its reply is already in the chat memory.
             boolean resumedRoundIteration = resumedRound != null;
             ToolExecutionRound round = resumedRound;
-            boolean[] callsThatRun = resumedCallsThatRun;
             resumedRound = null;
-            resumedCallsThatRun = null;
             if (!resumedRoundIteration && toolApprovalActive && aiMessage.hasToolExecutionRequests()) {
                 ToolServiceContext toolServiceContext = ToolApprovalSupport.toolServiceContext(toolSpecifications,
                         toolExecutors, toolReturnBehaviors, providedTools, methodCreateInfo, callsOfTheTurn);
@@ -724,7 +720,6 @@ public class AiServiceMethodImplementationSupport {
                                         .build());
                         return pausedResult;
                     }
-                    callsThatRun = ToolApprovalSupport.callsThatRun(decidedCalls);
                 }
             }
 
@@ -786,7 +781,8 @@ public class AiServiceMethodImplementationSupport {
                                 invocationContext, toolExecutors, toolExecutionRequest, null, null);
                     }
                 }
-                boolean ran = callsThatRun == null || callsThatRun[toolCallsCount];
+                // a call that was denied or rejected, or whose tool changed since it was decided, gets a result without running
+                boolean ran = round == null || !round.isNotRun(toolExecutionRequest);
                 toolCallsCount++;
 
                 if (ran) {

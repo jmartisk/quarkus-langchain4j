@@ -6,9 +6,9 @@ import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Consumer;
+import java.util.function.Function;
 
 import dev.langchain4j.agent.tool.ReturnBehavior;
 import dev.langchain4j.agent.tool.ToolExecutionRequest;
@@ -23,15 +23,9 @@ import dev.langchain4j.service.tool.AiServiceTool;
 import dev.langchain4j.service.tool.ToolExecutor;
 import dev.langchain4j.service.tool.ToolService;
 import dev.langchain4j.service.tool.ToolServiceContext;
-import dev.langchain4j.service.tool.policy.PendingToolCall;
-import dev.langchain4j.service.tool.policy.ToolApprovalDecision;
-import dev.langchain4j.service.tool.policy.ToolApprovalMarker;
 import dev.langchain4j.service.tool.policy.ToolApprovalRequest;
 import dev.langchain4j.service.tool.policy.ToolApprovalResponse;
 import dev.langchain4j.service.tool.policy.ToolCallPolicy;
-import dev.langchain4j.service.tool.policy.ToolCallPolicyDecision;
-import dev.langchain4j.service.tool.policy.ToolCallPolicyRequest;
-import dev.langchain4j.service.tool.policy.ToolCallPolicyResult;
 import io.quarkiverse.langchain4j.memory.HistoryViewChatMemory;
 import io.quarkiverse.langchain4j.runtime.tool.QuarkusToolExecutor;
 import io.quarkiverse.langchain4j.runtime.tool.ToolMethodCreateInfo;
@@ -224,44 +218,6 @@ public final class ToolApprovalSupport {
     }
 
     /**
-     * Decides like the policy of the application, if there is one, and says that calls may require approval: the
-     * calls of the tools that require approval, which the {@code ToolService} adds to what a policy decides.
-     */
-    static final class PausingPolicy implements ToolCallPolicy {
-
-        private final ToolCallPolicy delegate;
-
-        PausingPolicy(ToolCallPolicy delegate) {
-            this.delegate = delegate;
-        }
-
-        @Override
-        public ToolCallPolicyResult decide(ToolCallPolicyRequest request) {
-            if (delegate != null) {
-                return delegate.decide(request);
-            }
-            List<ToolCallPolicyDecision> decisions = new ArrayList<>(request.toolExecutionRequests().size());
-            for (int i = 0; i < request.toolExecutionRequests().size(); i++) {
-                decisions.add(ToolCallPolicyDecision.allow());
-            }
-            return ToolCallPolicyResult.from(decisions);
-        }
-
-        @Override
-        public CompletableFuture<ToolCallPolicyResult> decideAsync(ToolCallPolicyRequest request) {
-            if (delegate != null) {
-                return delegate.decideAsync(request);
-            }
-            return CompletableFuture.completedFuture(decide(request));
-        }
-
-        @Override
-        public boolean canRequireApproval() {
-            return true;
-        }
-    }
-
-    /**
      * The tool approval state of a streamed invocation, which its handlers share from one LLM response to the next.
      */
     static final class Streaming {
@@ -301,35 +257,29 @@ public final class ToolApprovalSupport {
     }
 
     /**
-     * Checks that the response answers the round that the conversation is paused at, and takes the pause off the chat
-     * memory, before any call runs: a paused round can be resumed only once, also when this resume fails later.
+     * Starts the resume: checks that the response answers the round that the conversation is paused at, and takes the
+     * pause off the chat memory, before any call runs. A paused round can be resumed only once, also when this resume
+     * fails later.
      * <p>
      * Unlike the other messages of an invocation, which are committed when the invocation succeeds, the pause is taken
-     * off the chat memory itself, while the resume is claimed.
+     * off the chat memory itself.
      *
      * @return the paused reply, without its mark
      */
     static AiMessage takeOffPause(QuarkusAiServiceContext context, ToolApprovalResponse response, ChatMemory chatMemory,
-            CommittableChatMemory committableChatMemory, ToolServiceContext toolServiceContext, Object memoryId,
+            CommittableChatMemory committableChatMemory, final ToolServiceContext toolServiceContext, Object memoryId,
             Resume resume) {
-        AiMessage pausedAiMessage;
-        ToolService.claimResume(response);
-        try {
-            // read again under the claim: another resume may have taken the pause off since the invocation started
-            HistoryViewChatMemory historyView = chatMemory instanceof HistoryViewChatMemory h ? h : null;
-            List<ChatMessage> history = historyView != null ? historyView.history() : chatMemory.messages();
-            ToolApprovalMarker.pausedReplyAnsweredBy(response, history, memoryId);
-            context.toolService.ensureResumable(response, toolServiceContext);
-            List<ChatMessage> withoutMark = ToolApprovalMarker.withoutMark(history);
-            if (historyView != null) {
-                historyView.setHistory(withoutMark);
-            } else {
-                chatMemory.set(withoutMark);
-            }
-            pausedAiMessage = (AiMessage) withoutMark.get(withoutMark.size() - 1);
-        } finally {
-            ToolService.releaseResume(response);
-        }
+        // the pause is in the stored history, which is not what such a memory gives as its messages
+        ChatMemory stored = chatMemory instanceof HistoryViewChatMemory historyView ? new StoredHistory(historyView)
+                : chatMemory;
+        ToolService.ResumeStart start = context.toolService.startResume(response, memoryId, stored,
+                new Function<List<ChatMessage>, ToolServiceContext>() {
+                    @Override
+                    public ToolServiceContext apply(List<ChatMessage> messages) {
+                        return toolServiceContext;
+                    }
+                });
+        AiMessage pausedAiMessage = start.suspendedAiMessage();
         if (committableChatMemory != null) {
             committableChatMemory.replaceLastAiMessage(pausedAiMessage);
         }
@@ -339,32 +289,44 @@ public final class ToolApprovalSupport {
     }
 
     /**
-     * Which calls of a decided round run, in the order of the LLM: the others get a result without running, so no
-     * {@code ToolExecutedEvent} is fired for them.
+     * Reads and replaces the full history of a {@link HistoryViewChatMemory}, where {@code messages()} is the view
+     * that is sent to the model.
      */
-    static boolean[] callsThatRun(List<PendingToolCall> decidedCalls) {
-        boolean[] run = new boolean[decidedCalls.size()];
-        for (int i = 0; i < run.length; i++) {
-            PendingToolCall.Outcome outcome = decidedCalls.get(i).outcome();
-            run[i] = outcome == PendingToolCall.Outcome.ALLOWED || outcome == PendingToolCall.Outcome.APPROVED;
-        }
-        return run;
-    }
+    private static final class StoredHistory implements ChatMemory {
 
-    /**
-     * Which calls of a resumed round run. A call that the policy allowed and whose tool changed since does not run
-     * either, which is not known here.
-     */
-    static boolean[] callsThatRun(ToolApprovalResponse response) {
-        List<PendingToolCall> pendingCalls = response.toolApprovalRequest().toolCalls();
-        List<ToolApprovalDecision> decisions = response.decisions();
-        boolean[] run = callsThatRun(pendingCalls);
-        int decision = 0;
-        for (int i = 0; i < run.length; i++) {
-            if (pendingCalls.get(i).outcome() == PendingToolCall.Outcome.APPROVAL_REQUIRED) {
-                run[i] = decisions.get(decision++).isApproved();
-            }
+        private final HistoryViewChatMemory delegate;
+
+        StoredHistory(HistoryViewChatMemory delegate) {
+            this.delegate = delegate;
         }
-        return run;
+
+        @Override
+        public Object id() {
+            return delegate.id();
+        }
+
+        @Override
+        public void add(ChatMessage message) {
+            delegate.add(message);
+        }
+
+        @Override
+        public List<ChatMessage> messages() {
+            return delegate.history();
+        }
+
+        @Override
+        public void set(Iterable<ChatMessage> messages) {
+            List<ChatMessage> history = new ArrayList<>();
+            for (ChatMessage message : messages) {
+                history.add(message);
+            }
+            delegate.setHistory(history);
+        }
+
+        @Override
+        public void clear() {
+            delegate.clear();
+        }
     }
 }
