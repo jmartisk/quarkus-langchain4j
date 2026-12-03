@@ -93,6 +93,7 @@ import dev.langchain4j.service.tool.ToolArgumentsErrorHandler;
 import dev.langchain4j.service.tool.ToolErrorContext;
 import dev.langchain4j.service.tool.ToolErrorHandlerResult;
 import dev.langchain4j.service.tool.ToolExecutionErrorHandler;
+import dev.langchain4j.service.tool.policy.ToolApprovalResponse;
 import dev.langchain4j.spi.classloading.ClassInstanceFactory;
 import dev.langchain4j.spi.classloading.ClassMetadataProviderFactory;
 import dev.langchain4j.spi.guardrail.config.InputGuardrailsConfigBuilderFactory;
@@ -196,6 +197,7 @@ public class AiServicesProcessor {
     private static final DotName AI_SERVICE_INVOCATION_SUMMARY_EVENT = DotName
             .createSimple(AiServiceInvocationSummaryEvent.class);
     private static final DotName CHAT_REQUEST_PARAMETERS = DotName.createSimple(ChatRequestParameters.class);
+    private static final DotName TOOL_APPROVAL_RESPONSE = DotName.createSimple(ToolApprovalResponse.class);
     public static final String DEFAULT_DELIMITER = "\n";
     public static final Predicate<AnnotationInstance> IS_METHOD_PARAMETER_ANNOTATION = ai -> ai.target()
             .kind() == AnnotationTarget.Kind.METHOD_PARAMETER;
@@ -2694,7 +2696,7 @@ public class AiServicesProcessor {
     private boolean isParameterAllowedAsTemplateVariable(
             MethodParameterInfo param, Collection<Predicate<AnnotationInstance>> allowedPredicates,
             Collection<Predicate<AnnotationInstance>> ignoredPredicates) {
-        if (param.type().name().equals(INVOCATION_PARAMETERS)) {
+        if (param.type().name().equals(INVOCATION_PARAMETERS) || param.type().name().equals(TOOL_APPROVAL_RESPONSE)) {
             return false;
         }
 
@@ -2888,6 +2890,9 @@ public class AiServicesProcessor {
                     } else if (videoParamPosition.isPresent() && i == videoParamPosition.get()) {
                         continue;
                     } else if (parameter.type().name().equals(INVOCATION_PARAMETERS)) {
+                        continue;
+                    } else if (parameter.type().name().equals(TOOL_APPROVAL_RESPONSE)) {
+                        // a resume method: it continues a paused invocation, and has no user message
                         continue;
                     } else if (chatRequestParametersParamPosition.isPresent()
                             && i == chatRequestParametersParamPosition.get()) {
@@ -3235,6 +3240,7 @@ public class AiServicesProcessor {
         return parameter.hasAnnotation(LangChain4jDotNames.USER_NAME)
                 || parameter.hasAnnotation(LangChain4jDotNames.MEMORY_ID)
                 || parameter.type().name().equals(INVOCATION_PARAMETERS)
+                || parameter.type().name().equals(TOOL_APPROVAL_RESPONSE)
                 || isContentParam(parameter, index);
     }
 

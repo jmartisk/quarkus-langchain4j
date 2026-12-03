@@ -1,0 +1,133 @@
+package io.quarkiverse.langchain4j.test.toolapproval;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.fail;
+
+import jakarta.enterprise.context.control.ActivateRequestContext;
+import jakarta.inject.Inject;
+
+import org.jboss.shrinkwrap.api.ShrinkWrap;
+import org.jboss.shrinkwrap.api.spec.JavaArchive;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
+
+import dev.langchain4j.service.MemoryId;
+import dev.langchain4j.service.Result;
+import dev.langchain4j.service.UserMessage;
+import dev.langchain4j.service.tool.policy.PendingToolCall;
+import dev.langchain4j.service.tool.policy.ToolApprovalRequest;
+import dev.langchain4j.service.tool.policy.ToolApprovalResponse;
+import dev.langchain4j.service.tool.policy.ToolApprovalStateException;
+import io.quarkiverse.langchain4j.RegisterAiService;
+import io.quarkus.test.QuarkusExtensionTest;
+
+/**
+ * An AI service with a tool marked with {@code @Tool(requiresApproval = true)} pauses instead of running the calls of
+ * the response, and runs them as decided when it is resumed.
+ */
+public class ToolRequiringApprovalTest {
+
+    @RegisterExtension
+    static final QuarkusExtensionTest unitTest = new QuarkusExtensionTest()
+            .setArchiveProducer(() -> ShrinkWrap.create(JavaArchive.class)
+                    .addClasses(Assistant.class, BankTools.class, ToolCallingChatModel.class,
+                            ToolCallingChatModel.ModelSupplier.class));
+
+    @RegisterAiService(chatLanguageModelSupplier = ToolCallingChatModel.ModelSupplier.class, tools = BankTools.class)
+    public interface Assistant {
+
+        Result<String> chat(@MemoryId String memoryId, @UserMessage String message);
+
+        Result<String> resume(@MemoryId String memoryId, ToolApprovalResponse response);
+    }
+
+    @Inject
+    Assistant assistant;
+
+    @BeforeEach
+    void reset() {
+        BankTools.CALLS.clear();
+    }
+
+    @Test
+    @ActivateRequestContext
+    void pausesBeforeAnyCallOfTheResponseRuns() {
+        Result<String> paused = assistant.chat("pauses", "Send 50 EUR to Bob");
+
+        assertThat(BankTools.CALLS).isEmpty();
+        assertThat(paused.content()).isNull();
+        ToolApprovalRequest request = paused.toolApprovalRequest();
+        assertThat(request).isNotNull();
+        assertThat(request.toolCalls()).hasSize(2);
+        assertThat(request.toolCalls().get(0).outcome()).isEqualTo(PendingToolCall.Outcome.ALLOWED);
+        assertThat(request.toolCallsToApprove()).hasSize(1);
+        assertThat(request.toolCallsToApprove().get(0).toolExecutionRequest().name()).isEqualTo("transferMoney");
+    }
+
+    @Test
+    @ActivateRequestContext
+    void approvedCallsRunWhenResumed() {
+        Result<String> paused = assistant.chat("approves", "Send 50 EUR to Bob");
+
+        Result<String> resumed = assistant.resume("approves", paused.toolApprovalRequest().approveAll());
+
+        assertThat(resumed.toolApprovalRequest()).isNull();
+        assertThat(BankTools.CALLS).containsExactly("getBalance", "transferMoney");
+        assertThat(resumed.content()).isEqualTo("[getBalance: 1250 EUR][transferMoney: Transferred 50 EUR to Bob]");
+    }
+
+    @Test
+    @ActivateRequestContext
+    void rejectedCallsDoNotRun() {
+        Result<String> paused = assistant.chat("rejects", "Send 50 EUR to Bob");
+
+        Result<String> resumed = assistant.resume("rejects",
+                paused.toolApprovalRequest().rejectAll("The user did not approve this transfer."));
+
+        assertThat(BankTools.CALLS).containsExactly("getBalance");
+        assertThat(resumed.content())
+                .isEqualTo("[getBalance: 1250 EUR][transferMoney: The user did not approve this transfer.]");
+    }
+
+    @Test
+    @ActivateRequestContext
+    void pauseSurvivesTheRequestAsJson() {
+        Result<String> paused = assistant.chat("json", "Send 50 EUR to Bob");
+        String json = paused.toolApprovalRequest().toJson();
+
+        Result<String> resumed = assistant.resume("json", ToolApprovalRequest.fromJson(json).approveAll());
+
+        assertThat(BankTools.CALLS).containsExactly("getBalance", "transferMoney");
+        assertThat(resumed.toolApprovalRequest()).isNull();
+    }
+
+    @Test
+    @ActivateRequestContext
+    void aPauseIsResumedOnlyOnce() {
+        Result<String> paused = assistant.chat("once", "Send 50 EUR to Bob");
+        ToolApprovalResponse response = paused.toolApprovalRequest().approveAll();
+        assistant.resume("once", response);
+
+        try {
+            assistant.resume("once", response);
+            fail("A second resume must fail");
+        } catch (ToolApprovalStateException expected) {
+            assertThat(BankTools.CALLS).containsExactly("getBalance", "transferMoney");
+        }
+    }
+
+    @Test
+    @ActivateRequestContext
+    void aNewMessageWhilePausedFails() {
+        Result<String> paused = assistant.chat("new-message", "Send 50 EUR to Bob");
+
+        try {
+            assistant.chat("new-message", "Never mind");
+            fail("A new message while tool calls wait for approval must fail");
+        } catch (ToolApprovalStateException expected) {
+            assertThat(expected.toolApprovalRequest()).isEqualTo(paused.toolApprovalRequest());
+        }
+        assertThat(BankTools.CALLS).isEmpty();
+    }
+}

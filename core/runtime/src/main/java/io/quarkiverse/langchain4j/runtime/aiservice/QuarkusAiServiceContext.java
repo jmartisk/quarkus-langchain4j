@@ -43,6 +43,10 @@ public class QuarkusAiServiceContext extends AiServiceContext {
     public DefaultMemoryIdProvider defaultMemoryIdProvider;
     public ChatMemoryFlushStrategy chatMemoryFlushStrategy = ChatMemoryFlushStrategy.DEFERRED;
     public ToolSearchService toolSearchService;
+    /**
+     * Whether the AI service has a tool call policy, which decides about the tool calls before they run.
+     */
+    public boolean hasToolCallPolicy;
     public List<String> classLevelSkillNames;
 
     private boolean hasChatMemoryProvider;

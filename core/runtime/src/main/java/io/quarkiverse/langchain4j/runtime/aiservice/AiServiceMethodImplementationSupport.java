@@ -33,6 +33,7 @@ import java.util.UUID;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Future;
@@ -68,6 +69,7 @@ import dev.langchain4j.data.message.UserMessage;
 import dev.langchain4j.data.message.VideoContent;
 import dev.langchain4j.data.pdf.PdfFile;
 import dev.langchain4j.data.video.Video;
+import dev.langchain4j.exception.UnsupportedFeatureException;
 import dev.langchain4j.guardrail.ChatExecutor;
 import dev.langchain4j.guardrail.GuardrailRequestParams;
 import dev.langchain4j.invocation.InvocationContext;
@@ -105,15 +107,24 @@ import dev.langchain4j.service.AiServiceTokenStream;
 import dev.langchain4j.service.AiServiceTokenStreamParameters;
 import dev.langchain4j.service.Result;
 import dev.langchain4j.service.output.ServiceOutputParser;
+import dev.langchain4j.service.tool.AiServiceTool;
 import dev.langchain4j.service.tool.BeforeToolExecution;
 import dev.langchain4j.service.tool.ToolErrorHandlerResult;
 import dev.langchain4j.service.tool.ToolExecution;
 import dev.langchain4j.service.tool.ToolExecutionResult;
+import dev.langchain4j.service.tool.ToolExecutionRound;
 import dev.langchain4j.service.tool.ToolExecutor;
 import dev.langchain4j.service.tool.ToolProvider;
 import dev.langchain4j.service.tool.ToolProviderRequest;
 import dev.langchain4j.service.tool.ToolProviderResult;
+import dev.langchain4j.service.tool.ToolService;
 import dev.langchain4j.service.tool.ToolServiceContext;
+import dev.langchain4j.service.tool.policy.PendingToolCall;
+import dev.langchain4j.service.tool.policy.ToolApprovalMarker;
+import dev.langchain4j.service.tool.policy.ToolApprovalRequest;
+import dev.langchain4j.service.tool.policy.ToolApprovalResponse;
+import dev.langchain4j.service.tool.policy.ToolCallPolicy;
+import dev.langchain4j.service.tool.policy.ToolCallPolicyUtils;
 import dev.langchain4j.service.tool.search.ToolSearchService;
 import dev.langchain4j.spi.ServiceHelper;
 import io.quarkiverse.langchain4j.AudioUrl;
@@ -245,6 +256,21 @@ public class AiServiceMethodImplementationSupport {
 
     private static Object doImplement0(AiServiceMethodCreateInfo methodCreateInfo, InvocationContext invocationContext,
             QuarkusAiServiceContext context) {
+        ToolApprovalSupport.Resume resume = new ToolApprovalSupport.Resume();
+        try {
+            return doImplement1(methodCreateInfo, invocationContext, context, resume);
+        } catch (Throwable failure) {
+            if (resume.pausedAiMessage != null && !(failure instanceof VirtualMachineError)) {
+                // the pause is off, and the messages of a failed invocation are not committed: no call of the
+                // resumed reply may stay without a result in the chat memory
+                ToolApprovalMarker.storeMissingResults(resume.chatMemory, resume.pausedAiMessage, failure);
+            }
+            throw failure;
+        }
+    }
+
+    private static Object doImplement1(AiServiceMethodCreateInfo methodCreateInfo, InvocationContext invocationContext,
+            QuarkusAiServiceContext context, ToolApprovalSupport.Resume resume) {
         boolean isRunningOnWorkerThread = !Context.isOnEventLoopThread();
         Object[] methodArgs = invocationContext.methodArguments().toArray(Object[]::new);
         Object memoryId = invocationContext.chatMemoryId();
@@ -262,13 +288,24 @@ public class AiServiceMethodImplementationSupport {
         CommittableChatMemory committableChatMemory = determineCommittableChatMemory(chatMemory,
                 context.chatMemoryFlushStrategy);
 
-        Optional<SystemMessage> systemMessage = prepareSystemMessage(methodCreateInfo, methodArgs, context, memoryId,
-                committableChatMemory, invocationContext);
+        // a resume method takes a ToolApprovalResponse instead of a user message: it continues the conversation that
+        // the chat memory holds, from the reply whose tool calls waited for approval
+        ToolApprovalResponse toolApprovalResponse = ToolApprovalSupport.toolApprovalResponse(methodArgs);
+        boolean resuming = toolApprovalResponse != null;
+        if (resuming) {
+            ToolApprovalSupport.ensureCanResume(methodCreateInfo, chatMemory);
+        }
+
+        Optional<SystemMessage> systemMessage = resuming ? Optional.empty()
+                : prepareSystemMessage(methodCreateInfo, methodArgs, context, memoryId,
+                        committableChatMemory, invocationContext);
 
         boolean supportsJsonSchema = supportsJsonSchema(context, methodCreateInfo, methodArgs);
 
-        UserMessage userMessage = prepareUserMessage(context, methodCreateInfo, methodArgs, supportsJsonSchema);
-        Map<String, Object> templateVariables = getTemplateVariables(methodArgs, methodCreateInfo.getUserMessageInfo());
+        UserMessage userMessage = resuming ? UserMessage.findLast(committableChatMemory.messages()).orElse(null)
+                : prepareUserMessage(context, methodCreateInfo, methodArgs, supportsJsonSchema);
+        Map<String, Object> templateVariables = resuming ? Map.of()
+                : getTemplateVariables(methodArgs, methodCreateInfo.getUserMessageInfo());
 
         Type returnType = methodCreateInfo.getReturnType();
         boolean isMulti = TypeUtil.isMultiOrFlowPublisher(returnType);
@@ -282,15 +319,18 @@ public class AiServiceMethodImplementationSupport {
         }
 
         // New firing
-        context.eventListenerRegistrar.fireEvent(
-                AiServiceStartedEvent.builder()
-                        .invocationContext(invocationContext)
-                        .systemMessage(systemMessage)
-                        .userMessage(userMessage)
-                        .build());
+        if (userMessage != null) {
+            // a small memory window can have dropped the user message of a resumed conversation
+            context.eventListenerRegistrar.fireEvent(
+                    AiServiceStartedEvent.builder()
+                            .invocationContext(invocationContext)
+                            .systemMessage(systemMessage)
+                            .userMessage(userMessage)
+                            .build());
+        }
 
-        boolean needsMemorySeed = needsMemorySeed(context, memoryId); // we need to know figure this out before we add
-                                                                      // the system and user message
+        boolean needsMemorySeed = !resuming && needsMemorySeed(context, memoryId); // we need to know figure this out before we add
+        // the system and user message
 
         boolean hasMethodSpecificTools = methodCreateInfo.getToolClassInfo() != null
                 && !methodCreateInfo.getToolClassInfo().isEmpty();
@@ -299,6 +339,8 @@ public class AiServiceMethodImplementationSupport {
         Map<String, ToolExecutor> toolExecutors = hasMethodSpecificTools ? methodCreateInfo.getToolExecutors()
                 : context.toolService.toolExecutors();
         Map<String, ReturnBehavior> toolReturnBehaviors = new HashMap<>();
+        // the tools as their tool providers described them: they say whether a tool requires approval
+        Map<String, AiServiceTool> providedTools = new HashMap<>();
 
         toolSpecifications = toolSpecifications != null ? new ArrayList<>(toolSpecifications) : new ArrayList<>();
         toolExecutors = toolExecutors != null ? new HashMap<>(toolExecutors) : new HashMap<>();
@@ -310,7 +352,10 @@ public class AiServiceMethodImplementationSupport {
             ToolProviderRequest request = new QuarkusToolProviderRequest(invocationContext, userMessage,
                     methodCreateInfo.getMcpClientNames());
             ToolProviderResult result = toolProvider.provideTools(request);
-            result.aiServiceTools().stream().forEach(tool -> toolReturnBehaviors.put(tool.name(), tool.returnBehavior()));
+            for (AiServiceTool tool : result.aiServiceTools()) {
+                toolReturnBehaviors.put(tool.name(), tool.returnBehavior());
+                providedTools.put(tool.name(), tool);
+            }
             for (ToolSpecification specification : result.tools().keySet()) {
                 toolSpecifications.add(specification);
                 toolExecutors.put(specification.name(), result.tools().get(specification));
@@ -342,8 +387,18 @@ public class AiServiceMethodImplementationSupport {
             skillsSystemMessage = configurator.buildSkillsSystemMessage(effectiveSkillNames);
         }
 
+        // Whether a tool call of this invocation can need a decision before it runs. The calls are then decided by
+        // the upstream ToolService (tool call policy and tools that require approval), round by round.
+        boolean toolApprovalActive = context.hasToolCallPolicy || context.toolService.isToolApprovalEnabled()
+                || ToolApprovalSupport.anyRequiresApproval(providedTools.values())
+                || ToolApprovalSupport.anyRequiresApproval(toolExecutors);
+        if (toolApprovalActive && !resuming && chatMemory != null) {
+            // a new message while tool calls wait for approval: fails before anything else sees the message
+            ToolApprovalMarker.ensureNoPausedRound(committableChatMemory.messages(), memoryId);
+        }
+
         AugmentationResult augmentationResult = null;
-        if (context.retrievalAugmentor != null) {
+        if (context.retrievalAugmentor != null && !resuming) {
             Metadata metadata = Metadata.builder()
                     .chatMessage(userMessage)
                     .systemMessage(systemMessage.orElse(null))
@@ -376,11 +431,15 @@ public class AiServiceMethodImplementationSupport {
                 .aiServiceListenerRegistrar(context.eventListenerRegistrar)
                 .build();
 
-        userMessage = GuardrailsSupport.executeInputGuardrails(guardrailService, userMessage, methodCreateInfo,
-                guardrailParams);
+        if (!resuming) {
+            userMessage = GuardrailsSupport.executeInputGuardrails(guardrailService, userMessage, methodCreateInfo,
+                    guardrailParams);
+        }
 
         List<ChatMessage> messagesToSend;
-        if (context.hasChatMemory()) {
+        if (resuming) {
+            messagesToSend = committableChatMemory.messages();
+        } else if (context.hasChatMemory()) {
             messagesToSend = createMessagesToSendForExistingMemory(systemMessage, userMessage, committableChatMemory,
                     needsMemorySeed,
                     context, methodCreateInfo);
@@ -406,6 +465,13 @@ public class AiServiceMethodImplementationSupport {
             if (!appended) {
                 messagesToSend.add(0, dev.langchain4j.data.message.SystemMessage.from(skillsSystemMessage));
             }
+        }
+
+        if ((resuming || toolApprovalActive) && (isMulti || TypeUtil.isTokenStream(returnType))) {
+            // TODO tool approval sketch: only the blocking Result<T> mode can pause and resume so far
+            throw new UnsupportedFeatureException("The AI service method '" + methodCreateInfo.getInterfaceName() + "#"
+                    + methodCreateInfo.getMethodName() + "' is streamed, and streamed AI service methods do not support "
+                    + "tool approval yet (a tool call policy, or a tool that requires approval)");
         }
 
         if (TypeUtil.isTokenStream(returnType)) {
@@ -501,7 +567,8 @@ public class AiServiceMethodImplementationSupport {
                             methodCreateInfo.getUserMessageTemplate(), templateVariables)));
         }
 
-        Future<Moderation> moderationFuture = triggerModerationIfNeeded(context, methodCreateInfo, messagesToSend);
+        Future<Moderation> moderationFuture = resuming ? null
+                : triggerModerationIfNeeded(context, methodCreateInfo, messagesToSend);
 
         // adjust() narrows the upfront catalog to the search tools; the full catalog survives in the returned
         // context so tools the model later finds can be re-added each round (see addFoundTools below).
@@ -534,17 +601,40 @@ public class AiServiceMethodImplementationSupport {
                 .eventListenerRegistrar(context.eventListenerRegistrar)
                 .build();
 
-        ChatResponse response = chatExecutor.execute();
+        // the calls of the invocation so far, which a tool call policy can count (ToolCallPolicy.limitCalls)
+        List<ToolExecutionRequest> callsOfTheTurn = new CopyOnWriteArrayList<>();
+        // not null in the first iteration of the loop below when the invocation resumes: the round that paused, with
+        // each of its calls decided
+        ToolExecutionRound resumedRound = null;
+        boolean[] resumedCallsThatRun = null;
+        ChatResponse response;
+        if (resuming) {
+            ToolServiceContext toolServiceContext = ToolApprovalSupport.toolServiceContext(toolSpecifications,
+                    toolExecutors, toolReturnBehaviors, providedTools, methodCreateInfo, callsOfTheTurn);
+            AiMessage pausedAiMessage = ToolApprovalSupport.takeOffPause(context, toolApprovalResponse, chatMemory,
+                    committableChatMemory, toolServiceContext, memoryId, resume);
+            ToolService.recordCallsOfTheTurn(toolServiceContext,
+                    ToolCallPolicyUtils.callsSinceTheUserMessage(committableChatMemory.messages()));
+            resumedRound = context.toolService.startRound(toolServiceContext, invocationContext,
+                    context.eventListenerRegistrar);
+            context.toolService.applyApprovals(resumedRound, pausedAiMessage.toolExecutionRequests(),
+                    toolApprovalResponse, invocationContext, context.eventListenerRegistrar);
+            resumedCallsThatRun = ToolApprovalSupport.callsThatRun(toolApprovalResponse);
+            // the paused invocation reported the response that held the calls
+            response = ChatResponse.builder().aiMessage(pausedAiMessage).build();
+        } else {
+            response = chatExecutor.execute();
 
-        log.debug("AI response obtained");
+            log.debug("AI response obtained");
 
-        // New firing
-        context.eventListenerRegistrar.fireEvent(
-                AiServiceResponseReceivedEvent.builder()
-                        .invocationContext(invocationContext)
-                        .request(chatRequest)
-                        .response(response)
-                        .build());
+            // New firing
+            context.eventListenerRegistrar.fireEvent(
+                    AiServiceResponseReceivedEvent.builder()
+                            .invocationContext(invocationContext)
+                            .request(chatRequest)
+                            .response(response)
+                            .build());
+        }
 
         TokenUsage tokenUsageAccumulator = response.tokenUsage();
 
@@ -564,12 +654,68 @@ public class AiServiceMethodImplementationSupport {
             }
 
             AiMessage aiMessage = response.aiMessage();
-            committableChatMemory.add(aiMessage);
+
+            // With tool approval, the calls of the reply are decided together before any of them runs, and before the
+            // reply is stored, so that a paused reply is stored with its mark. The round then runs each call as
+            // decided. A resumed round was decided when it paused, and its reply is already in the chat memory.
+            boolean resumedRoundIteration = resumedRound != null;
+            ToolExecutionRound round = resumedRound;
+            boolean[] callsThatRun = resumedCallsThatRun;
+            resumedRound = null;
+            resumedCallsThatRun = null;
+            if (!resumedRoundIteration && toolApprovalActive && aiMessage.hasToolExecutionRequests()) {
+                ToolServiceContext toolServiceContext = ToolApprovalSupport.toolServiceContext(toolSpecifications,
+                        toolExecutors, toolReturnBehaviors, providedTools, methodCreateInfo, callsOfTheTurn);
+                Optional<ToolCallPolicy> toolCallPolicy = context.toolService.toolCallPolicy(toolServiceContext);
+                if (toolCallPolicy.isPresent()) {
+                    round = context.toolService.startRound(toolServiceContext, invocationContext,
+                            context.eventListenerRegistrar);
+                    // a failure of the policy fails the invocation: its messages are not committed
+                    List<PendingToolCall> decidedCalls = context.toolService.decideRound(round, toolCallPolicy.get(),
+                            aiMessage, committableChatMemory.messages(), toolServiceContext, invocationContext,
+                            context.eventListenerRegistrar);
+                    Optional<ToolApprovalRequest> pause = ToolService.toolApprovalRequest(decidedCalls,
+                            toolServiceContext);
+                    if (pause.isPresent()) {
+                        if (!TypeUtil.isResult(returnType)) {
+                            throw illegalConfiguration(
+                                    "A tool call of the AI service method '%s#%s' requires approval, but the method "
+                                            + "does not return Result<T>, which carries the calls to approve",
+                                    methodCreateInfo.getInterfaceName(), methodCreateInfo.getMethodName());
+                        }
+                        // no call of the reply runs: the invocation ends here, and the marked reply is the pause
+                        committableChatMemory.add(ToolApprovalMarker.mark(aiMessage, pause.get()));
+                        committableChatMemory.commit();
+                        intermediateResponses.add(response);
+                        var pausedResult = Result.builder()
+                                .content(null)
+                                .tokenUsage(tokenUsageAccumulator)
+                                .sources(augmentationResult == null ? null : augmentationResult.contents())
+                                .toolExecutions(allToolExecutions)
+                                .intermediateResponses(intermediateResponses)
+                                .toolApprovalRequest(pause.get())
+                                .build();
+                        context.eventListenerRegistrar.fireEvent(
+                                AiServiceCompletedEvent.builder()
+                                        .invocationContext(invocationContext)
+                                        .result(pausedResult)
+                                        .build());
+                        return pausedResult;
+                    }
+                    callsThatRun = ToolApprovalSupport.callsThatRun(decidedCalls);
+                }
+            }
+
+            if (!resumedRoundIteration) {
+                committableChatMemory.add(aiMessage);
+            }
 
             if (!aiMessage.hasToolExecutionRequests()) {
                 break;
             }
-            intermediateResponses.add(response);
+            if (!resumedRoundIteration) {
+                intermediateResponses.add(response);
+            }
 
             List<ToolExecution> toolExecutions = new ArrayList<>();
             List<ToolExecutionResultMessage> toolResults = new ArrayList<>();
@@ -595,7 +741,7 @@ public class AiServiceMethodImplementationSupport {
                         ? Math.min(toolExecutionRequests.size(), maxToolCallsPerResponse)
                         : toolExecutionRequests.size();
                 concurrentToolExecutionResults = executeToolsConcurrently(context, invocationContext, toolExecutors,
-                        toolExecutionRequests.subList(0, toolsToExecute));
+                        toolExecutionRequests.subList(0, toolsToExecute), null, null, round);
             }
             int toolCallsCount = 0;
             List<ReturnBehavior> returnBehaviors = new ArrayList<>(toolExecutionRequests.size());
@@ -610,19 +756,27 @@ public class AiServiceMethodImplementationSupport {
                     toolExecutionResult = concurrentToolExecutionResults.get(toolCallsCount);
                 } else {
                     log.debugv("Attempting to execute tool {0}", toolExecutionRequest);
-                    toolExecutionResult = context.toolService.executeTool(
-                            invocationContext, toolExecutors, toolExecutionRequest, null, null);
+                    if (round != null) {
+                        // runs the call as decided: a denied or rejected call does not run, and gets its result text
+                        toolExecutionResult = round.executeTool(toolExecutionRequest, null, null).result();
+                    } else {
+                        toolExecutionResult = context.toolService.executeTool(
+                                invocationContext, toolExecutors, toolExecutionRequest, null, null);
+                    }
                 }
+                boolean ran = callsThatRun == null || callsThatRun[toolCallsCount];
                 toolCallsCount++;
 
-                // New firing
-                context.eventListenerRegistrar.fireEvent(
-                        dev.langchain4j.observability.api.event.ToolExecutedEvent.builder()
-                                .invocationContext(invocationContext)
-                                .request(toolExecutionRequest)
-                                .resultContents(toolExecutionResult.resultContents())
-                                .isError(toolExecutionResult.isError())
-                                .build());
+                if (ran) {
+                    // New firing
+                    context.eventListenerRegistrar.fireEvent(
+                            dev.langchain4j.observability.api.event.ToolExecutedEvent.builder()
+                                    .invocationContext(invocationContext)
+                                    .request(toolExecutionRequest)
+                                    .resultContents(toolExecutionResult.resultContents())
+                                    .isError(toolExecutionResult.isError())
+                                    .build());
+                }
 
                 ToolExecutionResultMessage toolExecutionResultMessage = ToolExecutionResultMessageUtil
                         .from(toolExecutionRequest, toolExecutionResult);
@@ -1522,6 +1676,18 @@ public class AiServiceMethodImplementationSupport {
             InvocationContext invocationContext, Map<String, ToolExecutor> toolExecutors,
             List<ToolExecutionRequest> toolExecutionRequests, Consumer<BeforeToolExecution> beforeToolExecution,
             Consumer<ToolExecution> afterToolExecution) {
+        return executeToolsConcurrently(context, invocationContext, toolExecutors, toolExecutionRequests,
+                beforeToolExecution, afterToolExecution, null);
+    }
+
+    /**
+     * @param round the round that decided the calls and runs each of them as decided, or {@code null} without tool
+     *        approval
+     */
+    static List<ToolExecutionResult> executeToolsConcurrently(QuarkusAiServiceContext context,
+            InvocationContext invocationContext, Map<String, ToolExecutor> toolExecutors,
+            List<ToolExecutionRequest> toolExecutionRequests, Consumer<BeforeToolExecution> beforeToolExecution,
+            Consumer<ToolExecution> afterToolExecution, ToolExecutionRound round) {
         Executor executor = context.toolService.effectiveToolExecutor();
         List<CompletableFuture<ToolExecutionResult>> futures = new ArrayList<>(toolExecutionRequests.size());
         for (ToolExecutionRequest toolExecutionRequest : toolExecutionRequests) {
@@ -1529,6 +1695,9 @@ public class AiServiceMethodImplementationSupport {
             futures.add(CompletableFuture.supplyAsync(new Supplier<>() {
                 @Override
                 public ToolExecutionResult get() {
+                    if (round != null) {
+                        return round.executeTool(toolExecutionRequest, beforeToolExecution, afterToolExecution).result();
+                    }
                     return context.toolService.executeTool(invocationContext, toolExecutors, toolExecutionRequest,
                             beforeToolExecution, afterToolExecution);
                 }

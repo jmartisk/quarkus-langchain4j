@@ -2,15 +2,22 @@ package io.quarkiverse.langchain4j;
 
 import static dev.langchain4j.service.IllegalConfigurationException.illegalConfiguration;
 
+import java.util.ArrayList;
 import java.util.Collection;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.concurrent.Executor;
 import java.util.function.Function;
 
 import dev.langchain4j.agent.tool.ToolExecutionRequest;
+import dev.langchain4j.agent.tool.ToolSpecification;
 import dev.langchain4j.data.message.ToolExecutionResultMessage;
 import dev.langchain4j.model.image.ImageModel;
 import dev.langchain4j.service.AiServiceContext;
 import dev.langchain4j.service.AiServices;
+import dev.langchain4j.service.tool.ToolExecutor;
+import dev.langchain4j.service.tool.policy.ToolCallPolicy;
 import dev.langchain4j.service.tool.search.ToolSearchService;
 import dev.langchain4j.service.tool.search.ToolSearchStrategy;
 import dev.langchain4j.spi.services.AiServicesFactory;
@@ -25,6 +32,7 @@ import io.quarkiverse.langchain4j.runtime.aiservice.QuarkusAiServiceContext;
 import io.quarkiverse.langchain4j.runtime.aiservice.SystemMessageProvider;
 import io.quarkiverse.langchain4j.runtime.aiservice.SystemMessageProviderWithContext;
 import io.quarkiverse.langchain4j.runtime.aiservice.ThinkingHandler;
+import io.quarkiverse.langchain4j.runtime.aiservice.ToolApprovalSupport;
 
 public class QuarkusAiServicesFactory implements AiServicesFactory {
 
@@ -50,9 +58,19 @@ public class QuarkusAiServicesFactory implements AiServicesFactory {
 
         @Override
         public AiServices<T> tools(Collection<Object> objectsWithTools) {
-            ToolsRecorder.populateToolMetadata(objectsWithTools, context.toolService.toolSpecifications(),
-                    context.toolService.toolExecutors());
+            List<ToolSpecification> toolSpecifications = new ArrayList<>();
+            Map<String, ToolExecutor> toolExecutors = new HashMap<>();
+            ToolsRecorder.populateToolMetadata(objectsWithTools, toolSpecifications, toolExecutors);
+            // registered as AiServiceTools, which say whether a tool requires approval: the ToolService then knows
+            // that an invocation of this AI service can pause
+            context.toolService.tools(ToolApprovalSupport.aiServiceTools(toolSpecifications, toolExecutors));
             return this;
+        }
+
+        @Override
+        public AiServices<T> toolCallPolicy(ToolCallPolicy toolCallPolicy) {
+            quarkusAiServiceContext().hasToolCallPolicy = toolCallPolicy != null;
+            return super.toolCallPolicy(toolCallPolicy);
         }
 
         public AiServices<T> toolHallucinationStrategy(Object toolHallucinationStrategy) {

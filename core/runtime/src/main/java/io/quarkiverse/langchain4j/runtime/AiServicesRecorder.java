@@ -23,6 +23,7 @@ import dev.langchain4j.rag.RetrievalAugmentor;
 import dev.langchain4j.service.tool.ToolArgumentsErrorHandler;
 import dev.langchain4j.service.tool.ToolExecutionErrorHandler;
 import dev.langchain4j.service.tool.ToolProvider;
+import dev.langchain4j.service.tool.policy.ToolCallPolicy;
 import dev.langchain4j.service.tool.search.ToolSearchService;
 import dev.langchain4j.service.tool.search.ToolSearchStrategy;
 import io.quarkiverse.langchain4j.DefaultToolExecutionErrorHandler;
@@ -253,6 +254,13 @@ public class AiServicesRecorder {
                         }
                         return toolExecutionErrorHandler.handle(cause, ctx);
                     });
+
+                    // TODO tool approval sketch: the policy is the ToolCallPolicy bean, if there is one, for every AI
+                    // service. It should be selected per AI service, like the tool provider below.
+                    InstanceHandle<ToolCallPolicy> toolCallPolicy = Arc.container().instance(ToolCallPolicy.class);
+                    if (toolCallPolicy.isAvailable()) {
+                        quarkusAiServices.toolCallPolicy(toolCallPolicy.get());
+                    }
 
                     // if no explicit tools are provided, check if we should use a tool provider
                     if (info.toolProviderSupplier() != null) {
