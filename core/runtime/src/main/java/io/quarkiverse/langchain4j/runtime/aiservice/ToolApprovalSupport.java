@@ -45,7 +45,7 @@ public final class ToolApprovalSupport {
 
     /**
      * The {@link AiServiceTool} of a {@code @Tool} method of a CDI bean: it requires approval when the method says so,
-     * and its source is the method, so that a call paused for approval only resumes with the same method.
+     * and its source is the method, so that a call suspended for approval only resumes with the same method.
      */
     public static AiServiceTool aiServiceTool(ToolSpecification toolSpecification, ToolExecutor toolExecutor,
             ReturnBehavior returnBehavior) {
@@ -87,7 +87,7 @@ public final class ToolApprovalSupport {
      */
     static ToolServiceContext toolServiceContext(List<ToolSpecification> toolSpecifications,
             Map<String, ToolExecutor> toolExecutors, Map<String, ReturnBehavior> toolReturnBehaviors,
-            Map<String, AiServiceTool> providedTools, AiServiceMethodCreateInfo pausingMethod,
+            Map<String, AiServiceTool> providedTools, AiServiceMethodCreateInfo suspendingMethod,
             List<ToolExecutionRequest> callsOfTheTurn) {
         Map<String, ToolSpecification> specificationsByName = new HashMap<>();
         for (ToolSpecification toolSpecification : toolSpecifications) {
@@ -114,13 +114,13 @@ public final class ToolApprovalSupport {
                 .toolExecutors(toolExecutors)
                 .returnBehaviors(toolReturnBehaviors)
                 .tools(tools)
-                .methodKey(methodKey(pausingMethod))
+                .methodKey(methodKey(suspendingMethod))
                 .callsOfTheTurn(callsOfTheTurn)
                 .build();
     }
 
     /**
-     * Identifies the AI service method that paused in a {@code ToolApprovalRequest}, which the application can keep
+     * Identifies the AI service method that suspended in a {@code ToolApprovalRequest}, which the application can keep
      * across restarts: it must not depend on generated names.
      */
     static String methodKey(AiServiceMethodCreateInfo methodCreateInfo) {
@@ -159,7 +159,7 @@ public final class ToolApprovalSupport {
 
     /**
      * Checks, when an AI service is created, what the build could not: an AI service whose tool call policy can
-     * require approval needs a chat memory, methods that can return a paused invocation, and a method to resume one.
+     * require approval needs a chat memory, methods that can return a suspended invocation, and a method to resume one.
      * <p>
      * The build checks the same for the {@code @Tool} methods that require approval. The policy is only known when
      * the application runs, as are the tools it decides about (the ones of an MCP server, for example).
@@ -173,16 +173,16 @@ public final class ToolApprovalSupport {
         if (!context.hasChatMemory()) {
             throw IllegalConfigurationException.illegalConfiguration(
                     "The AI service '%s' has a tool call policy that can require approval (%s), so an invocation can "
-                            + "pause, but it has no chat memory: the chat memory keeps the tool calls that wait for "
+                            + "suspend, but it has no chat memory: the chat memory keeps the tool calls that wait for "
                             + "approval until the invocation is resumed",
                     aiService, toolCallPolicy);
         }
         boolean hasResumeMethod = false;
         for (AiServiceMethodCreateInfo method : methods) {
-            if (!canReturnPause(method.getReturnType())) {
+            if (!canReturnSuspension(method.getReturnType())) {
                 throw IllegalConfigurationException.illegalConfiguration(
                         "The AI service '%s' has a tool call policy that can require approval (%s), so an invocation can "
-                                + "pause, but its method '%s' returns %s, which cannot carry the tool calls to approve. "
+                                + "suspend, but its method '%s' returns %s, which cannot carry the tool calls to approve. "
                                 + "Return Result<T>, TokenStream, or Multi<ChatEvent>",
                         aiService, toolCallPolicy, method.getMethodName(), method.getReturnType().getTypeName());
             }
@@ -191,7 +191,7 @@ public final class ToolApprovalSupport {
         if (!hasResumeMethod) {
             throw IllegalConfigurationException.illegalConfiguration(
                     "The AI service '%s' has a tool call policy that can require approval (%s), so an invocation can "
-                            + "pause, but it has no method to resume a paused invocation: add a method that takes a "
+                            + "suspend, but it has no method to resume a suspended invocation: add a method that takes a "
                             + "ToolApprovalResponse, for example 'Result<String> resume(@MemoryId Object memoryId, "
                             + "ToolApprovalResponse response)'",
                     aiService, toolCallPolicy);
@@ -209,7 +209,7 @@ public final class ToolApprovalSupport {
         return false;
     }
 
-    static boolean canReturnPause(java.lang.reflect.Type returnType) {
+    static boolean canReturnSuspension(java.lang.reflect.Type returnType) {
         if (TypeUtil.isResult(returnType) || TypeUtil.isTokenStream(returnType)) {
             return true;
         }
@@ -222,11 +222,11 @@ public final class ToolApprovalSupport {
      */
     static final class Streaming {
         final Map<String, AiServiceTool> providedTools;
-        /** Not {@code null} when the stream resumes a paused invocation. */
+        /** Not {@code null} when the stream resumes a suspended invocation. */
         final ToolApprovalResponse response;
         final List<ToolExecutionRequest> callsOfTheTurn = new CopyOnWriteArrayList<>();
-        /** Called instead of the completion handler when the invocation pauses. */
-        volatile Consumer<ToolApprovalRequest> pauseHandler;
+        /** Called instead of the completion handler when the invocation suspends. */
+        volatile Consumer<ToolApprovalRequest> suspendHandler;
 
         Streaming(Map<String, AiServiceTool> providedTools, ToolApprovalResponse response) {
             this.providedTools = providedTools;
@@ -235,41 +235,41 @@ public final class ToolApprovalSupport {
     }
 
     /**
-     * What a resumed invocation keeps for the case that it fails once the pause is off.
+     * What a resumed invocation keeps for the case that it fails once the suspension is off.
      */
     static final class Resume {
         ChatMemory chatMemory;
-        AiMessage pausedAiMessage;
+        AiMessage suspendedAiMessage;
     }
 
     static void ensureCanResume(AiServiceMethodCreateInfo resumeMethod, ChatMemory chatMemory) {
         if (chatMemory == null) {
             throw IllegalConfigurationException.illegalConfiguration(
-                    "The AI service method '%s#%s' resumes a paused invocation, which needs a chat memory: the chat "
+                    "The AI service method '%s#%s' resumes a suspended invocation, which needs a chat memory: the chat "
                             + "memory holds the tool calls that wait for approval",
                     resumeMethod.getInterfaceName(), resumeMethod.getMethodName());
         }
-        if (!canReturnPause(resumeMethod.getReturnType())) {
+        if (!canReturnSuspension(resumeMethod.getReturnType())) {
             throw new UnsupportedFeatureException("The AI service method '" + resumeMethod.getInterfaceName() + "#"
-                    + resumeMethod.getMethodName() + "' resumes a paused invocation, which can pause again, so it must "
+                    + resumeMethod.getMethodName() + "' resumes a suspended invocation, which can suspend again, so it must "
                     + "return Result<T>, TokenStream or Multi<ChatEvent>");
         }
     }
 
     /**
-     * Starts the resume: checks that the response answers the round that the conversation is paused at, and takes the
-     * pause off the chat memory, before any call runs. A paused round can be resumed only once, also when this resume
+     * Starts the resume: checks that the response answers the round that the conversation is suspended at, and takes the
+     * suspension off the chat memory, before any call runs. A suspended round can be resumed only once, also when this resume
      * fails later.
      * <p>
-     * Unlike the other messages of an invocation, which are committed when the invocation succeeds, the pause is taken
+     * Unlike the other messages of an invocation, which are committed when the invocation succeeds, the suspension is taken
      * off the chat memory itself.
      *
-     * @return the paused reply, without its mark
+     * @return the suspended reply, without its mark
      */
-    static AiMessage takeOffPause(QuarkusAiServiceContext context, ToolApprovalResponse response, ChatMemory chatMemory,
+    static AiMessage takeOffSuspension(QuarkusAiServiceContext context, ToolApprovalResponse response, ChatMemory chatMemory,
             CommittableChatMemory committableChatMemory, final ToolServiceContext toolServiceContext, Object memoryId,
             Resume resume) {
-        // the pause is in the stored history, which is not what such a memory gives as its messages
+        // the suspension is in the stored history, which is not what such a memory gives as its messages
         ChatMemory stored = chatMemory instanceof HistoryViewChatMemory historyView ? new StoredHistory(historyView)
                 : chatMemory;
         ToolService.ResumeStart start = context.toolService.startResume(response, memoryId, stored,
@@ -279,13 +279,13 @@ public final class ToolApprovalSupport {
                         return toolServiceContext;
                     }
                 });
-        AiMessage pausedAiMessage = start.suspendedAiMessage();
+        AiMessage suspendedAiMessage = start.suspendedAiMessage();
         if (committableChatMemory != null) {
-            committableChatMemory.replaceLastAiMessage(pausedAiMessage);
+            committableChatMemory.replaceLastAiMessage(suspendedAiMessage);
         }
         resume.chatMemory = chatMemory;
-        resume.pausedAiMessage = pausedAiMessage;
-        return pausedAiMessage;
+        resume.suspendedAiMessage = suspendedAiMessage;
+        return suspendedAiMessage;
     }
 
     /**

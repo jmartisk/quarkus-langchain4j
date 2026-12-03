@@ -23,7 +23,7 @@ import io.quarkiverse.langchain4j.RegisterAiService;
 import io.quarkus.test.QuarkusExtensionTest;
 
 /**
- * An AI service with a tool marked with {@code @Tool(requiresApproval = true)} pauses instead of running the calls of
+ * An AI service with a tool marked with {@code @Tool(requiresApproval = true)} suspends instead of running the calls of
  * the response, and runs them as decided when it is resumed.
  */
 public class ToolRequiringApprovalTest {
@@ -52,12 +52,12 @@ public class ToolRequiringApprovalTest {
 
     @Test
     @ActivateRequestContext
-    void pausesBeforeAnyCallOfTheResponseRuns() {
-        Result<String> paused = assistant.chat("pauses", "Send 50 EUR to Bob");
+    void suspendsBeforeAnyCallOfTheResponseRuns() {
+        Result<String> suspended = assistant.chat("suspends", "Send 50 EUR to Bob");
 
         assertThat(BankTools.CALLS).isEmpty();
-        assertThat(paused.content()).isNull();
-        ToolApprovalRequest request = paused.toolApprovalRequest();
+        assertThat(suspended.content()).isNull();
+        ToolApprovalRequest request = suspended.toolApprovalRequest();
         assertThat(request).isNotNull();
         assertThat(request.toolCalls()).hasSize(2);
         assertThat(request.toolCalls().get(0).outcome()).isEqualTo(PendingToolCall.Outcome.ALLOWED);
@@ -68,9 +68,9 @@ public class ToolRequiringApprovalTest {
     @Test
     @ActivateRequestContext
     void approvedCallsRunWhenResumed() {
-        Result<String> paused = assistant.chat("approves", "Send 50 EUR to Bob");
+        Result<String> suspended = assistant.chat("approves", "Send 50 EUR to Bob");
 
-        Result<String> resumed = assistant.resume("approves", paused.toolApprovalRequest().approveAll());
+        Result<String> resumed = assistant.resume("approves", suspended.toolApprovalRequest().approveAll());
 
         assertThat(resumed.toolApprovalRequest()).isNull();
         assertThat(BankTools.CALLS).containsExactly("getBalance", "transferMoney");
@@ -80,10 +80,10 @@ public class ToolRequiringApprovalTest {
     @Test
     @ActivateRequestContext
     void rejectedCallsDoNotRun() {
-        Result<String> paused = assistant.chat("rejects", "Send 50 EUR to Bob");
+        Result<String> suspended = assistant.chat("rejects", "Send 50 EUR to Bob");
 
         Result<String> resumed = assistant.resume("rejects",
-                paused.toolApprovalRequest().rejectAll("The user did not approve this transfer."));
+                suspended.toolApprovalRequest().rejectAll("The user did not approve this transfer."));
 
         assertThat(BankTools.CALLS).containsExactly("getBalance");
         assertThat(resumed.content())
@@ -92,9 +92,9 @@ public class ToolRequiringApprovalTest {
 
     @Test
     @ActivateRequestContext
-    void pauseSurvivesTheRequestAsJson() {
-        Result<String> paused = assistant.chat("json", "Send 50 EUR to Bob");
-        String json = paused.toolApprovalRequest().toJson();
+    void suspensionSurvivesTheRequestAsJson() {
+        Result<String> suspended = assistant.chat("json", "Send 50 EUR to Bob");
+        String json = suspended.toolApprovalRequest().toJson();
 
         Result<String> resumed = assistant.resume("json", ToolApprovalRequest.fromJson(json).approveAll());
 
@@ -104,9 +104,9 @@ public class ToolRequiringApprovalTest {
 
     @Test
     @ActivateRequestContext
-    void aPauseIsResumedOnlyOnce() {
-        Result<String> paused = assistant.chat("once", "Send 50 EUR to Bob");
-        ToolApprovalResponse response = paused.toolApprovalRequest().approveAll();
+    void aSuspensionIsResumedOnlyOnce() {
+        Result<String> suspended = assistant.chat("once", "Send 50 EUR to Bob");
+        ToolApprovalResponse response = suspended.toolApprovalRequest().approveAll();
         assistant.resume("once", response);
 
         try {
@@ -119,14 +119,14 @@ public class ToolRequiringApprovalTest {
 
     @Test
     @ActivateRequestContext
-    void aNewMessageWhilePausedFails() {
-        Result<String> paused = assistant.chat("new-message", "Send 50 EUR to Bob");
+    void aNewMessageWhileSuspendedFails() {
+        Result<String> suspended = assistant.chat("new-message", "Send 50 EUR to Bob");
 
         try {
             assistant.chat("new-message", "Never mind");
             fail("A new message while tool calls wait for approval must fail");
         } catch (ToolApprovalStateException expected) {
-            assertThat(expected.toolApprovalRequest()).isEqualTo(paused.toolApprovalRequest());
+            assertThat(expected.toolApprovalRequest()).isEqualTo(suspended.toolApprovalRequest());
         }
         assertThat(BankTools.CALLS).isEmpty();
     }

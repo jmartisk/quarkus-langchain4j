@@ -1316,7 +1316,7 @@ public class ToolProcessor {
     }
 
     /**
-     * The parameter type names of the tool method, which identify the tool that a call paused for approval runs with.
+     * The parameter type names of the tool method, which identify the tool that a call suspended for approval runs with.
      */
     private static List<String> parameterTypeNames(MethodInfo toolMethod) {
         List<String> names = new ArrayList<>(toolMethod.parametersCount());

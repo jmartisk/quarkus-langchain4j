@@ -18,7 +18,7 @@ import io.quarkiverse.langchain4j.RegisterAiService;
 import io.quarkus.test.QuarkusExtensionTest;
 
 /**
- * A method that can call a tool that requires approval must be able to return a paused invocation: the build fails
+ * A method that can call a tool that requires approval must be able to return a suspended invocation: the build fails
  * otherwise, instead of the first invocation that needs an approval.
  */
 public class ToolApprovalBuildTimeValidationTest {

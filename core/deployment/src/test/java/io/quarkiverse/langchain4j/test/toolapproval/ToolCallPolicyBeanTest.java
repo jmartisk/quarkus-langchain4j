@@ -97,14 +97,14 @@ public class ToolCallPolicyBeanTest {
     @Test
     @ActivateRequestContext
     void policyRequiresApprovalAndDenies() {
-        Result<String> paused = assistant.chat("policy", "Send 50 EUR to Bob");
+        Result<String> suspended = assistant.chat("policy", "Send 50 EUR to Bob");
 
         assertThat(UnmarkedBankTools.CALLS).isEmpty();
-        assertThat(paused.toolApprovalRequest().toolCallsToApprove()).hasSize(1);
-        assertThat(paused.toolApprovalRequest().toolCallsToApprove().get(0).approvalReason())
+        assertThat(suspended.toolApprovalRequest().toolCallsToApprove()).hasSize(1);
+        assertThat(suspended.toolApprovalRequest().toolCallsToApprove().get(0).approvalReason())
                 .isEqualTo("Money leaves the account");
 
-        Result<String> resumed = assistant.resume("policy", paused.toolApprovalRequest().approveAll());
+        Result<String> resumed = assistant.resume("policy", suspended.toolApprovalRequest().approveAll());
 
         assertThat(UnmarkedBankTools.CALLS).containsExactly("transferMoney");
         assertThat(resumed.content())

@@ -2928,7 +2928,7 @@ public class AiServicesProcessor {
                     } else if (parameter.type().name().equals(INVOCATION_PARAMETERS)) {
                         continue;
                     } else if (parameter.type().name().equals(TOOL_APPROVAL_RESPONSE)) {
-                        // a resume method: it continues a paused invocation, and has no user message
+                        // a resume method: it continues a suspended invocation, and has no user message
                         continue;
                     } else if (chatRequestParametersParamPosition.isPresent()
                             && i == chatRequestParametersParamPosition.get()) {

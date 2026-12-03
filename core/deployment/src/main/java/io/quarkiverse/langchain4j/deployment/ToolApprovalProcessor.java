@@ -27,7 +27,7 @@ import io.quarkus.deployment.annotations.BuildProducer;
 import io.quarkus.deployment.annotations.BuildStep;
 
 /**
- * Validates at build time what an AI service needs so that its invocations can pause for the approval of tool calls.
+ * Validates at build time what an AI service needs so that its invocations can suspend for the approval of tool calls.
  * <p>
  * The build knows the {@code @Tool} methods that require approval and which AI service methods use them, so it can
  * check the methods one by one. What only the application knows when it runs is checked when the AI service is
@@ -71,8 +71,8 @@ public class ToolApprovalProcessor {
         }
 
         List<MethodInfo> resumeMethods = new ArrayList<>();
-        MethodInfo pausingMethod = null;
-        String pausingTool = null;
+        MethodInfo suspendingMethod = null;
+        String suspendingTool = null;
         for (MethodInfo method : serviceClass.methods()) {
             if (!Modifier.isAbstract(method.flags())) {
                 continue;
@@ -86,35 +86,35 @@ public class ToolApprovalProcessor {
             if (toolRequiringApproval == null) {
                 continue;
             }
-            if (!canReturnPause(method.returnType())) {
+            if (!canReturnSuspension(method.returnType())) {
                 throw illegalConfiguration(
                         "The AI service method '%s#%s' can call the tool '%s', which requires approval, so its invocation "
-                                + "can pause, but it returns %s, which cannot carry the tool calls to approve. Return "
+                                + "can suspend, but it returns %s, which cannot carry the tool calls to approve. Return "
                                 + "Result<T>, TokenStream, or Multi<ChatEvent>",
                         serviceClass.name(), method.name(), toolRequiringApproval, method.returnType());
             }
-            if (pausingMethod == null) {
-                pausingMethod = method;
-                pausingTool = toolRequiringApproval;
+            if (suspendingMethod == null) {
+                suspendingMethod = method;
+                suspendingTool = toolRequiringApproval;
             }
         }
 
-        if (pausingMethod == null) {
+        if (suspendingMethod == null) {
             return;
         }
         if (resumeMethods.isEmpty()) {
             throw illegalConfiguration(
                     "The AI service method '%s#%s' can call the tool '%s', which requires approval, so its invocation can "
-                            + "pause, but the AI service has no method to resume a paused invocation: add a method that "
+                            + "suspend, but the AI service has no method to resume a suspended invocation: add a method that "
                             + "takes a ToolApprovalResponse, for example 'Result<String> resume(@MemoryId Object "
                             + "memoryId, ToolApprovalResponse response)'",
-                    serviceClass.name(), pausingMethod.name(), pausingTool);
+                    serviceClass.name(), suspendingMethod.name(), suspendingTool);
         }
         if (aiService.getChatMemoryProviderSupplierClassDotName() == null) {
             throw illegalConfiguration(
                     "The AI service '%s' can call the tool '%s', which requires approval, but it has no chat memory: the "
                             + "chat memory keeps the tool calls that wait for approval until the invocation is resumed",
-                    serviceClass.name(), pausingTool);
+                    serviceClass.name(), suspendingTool);
         }
     }
 
@@ -129,7 +129,7 @@ public class ToolApprovalProcessor {
 
     /**
      * A resume method continues the conversation that the chat memory holds: besides the response, it only takes what
-     * identifies the conversation and what is not kept with a paused invocation.
+     * identifies the conversation and what is not kept with a suspended invocation.
      */
     private static void validateResumeMethod(MethodInfo method) {
         int responses = 0;
@@ -140,7 +140,7 @@ public class ToolApprovalProcessor {
             } else if (!parameter.hasAnnotation(LangChain4jDotNames.MEMORY_ID) && !INVOCATION_PARAMETERS.equals(type)
                     && !CHAT_REQUEST_PARAMETERS.equals(type)) {
                 throw illegalConfiguration(
-                        "The AI service method '%s#%s' resumes a paused invocation, so besides the ToolApprovalResponse it "
+                        "The AI service method '%s#%s' resumes a suspended invocation, so besides the ToolApprovalResponse it "
                                 + "can only take a @MemoryId, InvocationParameters and ChatRequestParameters, but it takes "
                                 + "'%s'",
                         method.declaringClass().name(), method.name(), parameter.name());
@@ -150,9 +150,9 @@ public class ToolApprovalProcessor {
             throw illegalConfiguration("The AI service method '%s#%s' takes more than one ToolApprovalResponse",
                     method.declaringClass().name(), method.name());
         }
-        if (!canReturnPause(method.returnType())) {
+        if (!canReturnSuspension(method.returnType())) {
             throw illegalConfiguration(
-                    "The AI service method '%s#%s' resumes a paused invocation, which can pause again, but it returns %s, "
+                    "The AI service method '%s#%s' resumes a suspended invocation, which can suspend again, but it returns %s, "
                             + "which cannot carry the tool calls to approve. Return Result<T>, TokenStream, or "
                             + "Multi<ChatEvent>",
                     method.declaringClass().name(), method.name(), method.returnType());
@@ -186,9 +186,9 @@ public class ToolApprovalProcessor {
     }
 
     /**
-     * Whether a method with this return type can return a paused invocation.
+     * Whether a method with this return type can return a suspended invocation.
      */
-    static boolean canReturnPause(Type returnType) {
+    static boolean canReturnSuspension(Type returnType) {
         DotName name = returnType.name();
         if (LangChain4jDotNames.RESULT.equals(name) || LangChain4jDotNames.TOKEN_STREAM.equals(name)) {
             return true;

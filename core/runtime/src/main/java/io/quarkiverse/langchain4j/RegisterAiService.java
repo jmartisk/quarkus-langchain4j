@@ -209,7 +209,7 @@ public @interface RegisterAiService {
 
     /**
      * Configures the {@link ToolCallPolicy} that decides, before the tool calls of an LLM response run, which calls
-     * run, which do not, and which must be approved first. When a call must be approved, the invocation pauses: see
+     * run, which do not, and which must be approved first. When a call must be approved, the invocation suspends: see
      * {@link dev.langchain4j.service.Result#toolApprovalRequest()}.
      * <p>
      * By default, Quarkus will use a CDI bean that implements {@link ToolCallPolicy} if exactly one exists, and no

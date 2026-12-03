@@ -259,10 +259,10 @@ public class AiServiceMethodImplementationSupport {
         try {
             return doImplement1(methodCreateInfo, invocationContext, context, resume);
         } catch (Throwable failure) {
-            if (resume.pausedAiMessage != null && !(failure instanceof VirtualMachineError)) {
-                // the pause is off, and the messages of a failed invocation are not committed: no call of the
+            if (resume.suspendedAiMessage != null && !(failure instanceof VirtualMachineError)) {
+                // the suspension is off, and the messages of a failed invocation are not committed: no call of the
                 // resumed reply may stay without a result in the chat memory
-                ToolApprovalMarker.storeMissingResults(resume.chatMemory, resume.pausedAiMessage, failure);
+                ToolApprovalMarker.storeMissingResults(resume.chatMemory, resume.suspendedAiMessage, failure);
             }
             throw failure;
         }
@@ -390,7 +390,7 @@ public class AiServiceMethodImplementationSupport {
         // the upstream ToolService (tool call policy and tools that require approval), round by round.
         boolean toolsRequireApproval = ToolApprovalSupport.anyRequiresApproval(toolExecutors);
         if (toolsRequireApproval) {
-            context.pauseForMarkedTools();
+            context.suspendForMarkedTools();
         }
         boolean toolApprovalActive = toolsRequireApproval || context.hasToolCallPolicy()
                 || ToolApprovalSupport.anyRequiresApproval(providedTools.values());
@@ -485,14 +485,14 @@ public class AiServiceMethodImplementationSupport {
             ToolServiceContext tokenStreamToolServiceContext;
             if (toolApprovalActive) {
                 // the upstream TokenStream decides about the calls itself: it needs to know the tools, and the
-                // method to name in a pause
+                // method to name in a suspension
                 tokenStreamToolServiceContext = ToolApprovalSupport.toolServiceContext(toolSpecifications, toolExecutors,
                         toolReturnBehaviors, providedTools, methodCreateInfo, new CopyOnWriteArrayList<>())
                         .toBuilder()
                         .dynamicToolProviders(dynamicToolProviders != null ? dynamicToolProviders.providers() : null)
                         .build();
                 if (resuming) {
-                    // fails before the stream is started when the response does not answer the pause
+                    // fails before the stream is started when the response does not answer the suspension
                     ToolApprovalMarker.suspendedReplyAnsweredBy(toolApprovalResponse, messagesToSend, memoryId);
                     context.toolService.ensureResumable(toolApprovalResponse, tokenStreamToolServiceContext);
                     ToolService.recordCallsOfTheTurn(tokenStreamToolServiceContext,
@@ -546,7 +546,7 @@ public class AiServiceMethodImplementationSupport {
                     dynamicToolProviders,
                     (augmentationResult != null ? augmentationResult.contents() : null), context, invocationContext, memoryId,
                     // the dynamic tool providers are re-evaluated where the tools are executed, and may block,
-                    // and so may the tool call policy and the chat memory when a pause is taken off
+                    // and so may the tool call policy and the chat memory when a suspension is taken off
                     methodCreateInfo.isSwitchToWorkerThreadForToolExecution() || dynamicToolProviders != null
                             || toolApprovalActive,
                     isRunningOnWorkerThread,
@@ -625,23 +625,23 @@ public class AiServiceMethodImplementationSupport {
 
         // the calls of the invocation so far, which a tool call policy can count (ToolCallPolicy.limitCalls)
         List<ToolExecutionRequest> callsOfTheTurn = new CopyOnWriteArrayList<>();
-        // not null in the first iteration of the loop below when the invocation resumes: the round that paused, with
+        // not null in the first iteration of the loop below when the invocation resumes: the round that suspended, with
         // each of its calls decided
         ToolExecutionRound resumedRound = null;
         ChatResponse response;
         if (resuming) {
             ToolServiceContext toolServiceContext = ToolApprovalSupport.toolServiceContext(toolSpecifications,
                     toolExecutors, toolReturnBehaviors, providedTools, methodCreateInfo, callsOfTheTurn);
-            AiMessage pausedAiMessage = ToolApprovalSupport.takeOffPause(context, toolApprovalResponse, chatMemory,
+            AiMessage suspendedAiMessage = ToolApprovalSupport.takeOffSuspension(context, toolApprovalResponse, chatMemory,
                     committableChatMemory, toolServiceContext, memoryId, resume);
             ToolService.recordCallsOfTheTurn(toolServiceContext,
                     ToolCallPolicyUtils.callsSinceTheUserMessage(committableChatMemory.messages()));
             resumedRound = context.toolService.startRound(toolServiceContext, invocationContext,
                     context.eventListenerRegistrar);
-            context.toolService.applyApprovals(resumedRound, pausedAiMessage.toolExecutionRequests(),
+            context.toolService.applyApprovals(resumedRound, suspendedAiMessage.toolExecutionRequests(),
                     toolApprovalResponse, invocationContext, context.eventListenerRegistrar);
-            // the paused invocation reported the response that held the calls
-            response = ChatResponse.builder().aiMessage(pausedAiMessage).build();
+            // the suspended invocation reported the response that held the calls
+            response = ChatResponse.builder().aiMessage(suspendedAiMessage).build();
         } else {
             response = chatExecutor.execute();
 
@@ -676,8 +676,8 @@ public class AiServiceMethodImplementationSupport {
             AiMessage aiMessage = response.aiMessage();
 
             // With tool approval, the calls of the reply are decided together before any of them runs, and before the
-            // reply is stored, so that a paused reply is stored with its mark. The round then runs each call as
-            // decided. A resumed round was decided when it paused, and its reply is already in the chat memory.
+            // reply is stored, so that a suspended reply is stored with its mark. The round then runs each call as
+            // decided. A resumed round was decided when it suspended, and its reply is already in the chat memory.
             boolean resumedRoundIteration = resumedRound != null;
             ToolExecutionRound round = resumedRound;
             resumedRound = null;
@@ -692,33 +692,33 @@ public class AiServiceMethodImplementationSupport {
                     List<PendingToolCall> decidedCalls = context.toolService.decideRound(round, toolCallPolicy.get(),
                             aiMessage, committableChatMemory.messages(), toolServiceContext, invocationContext,
                             context.eventListenerRegistrar);
-                    Optional<ToolApprovalRequest> pause = ToolService.toolApprovalRequest(decidedCalls,
+                    Optional<ToolApprovalRequest> suspension = ToolService.toolApprovalRequest(decidedCalls,
                             toolServiceContext);
-                    if (pause.isPresent()) {
+                    if (suspension.isPresent()) {
                         if (!TypeUtil.isResult(returnType)) {
                             throw illegalConfiguration(
                                     "A tool call of the AI service method '%s#%s' requires approval, but the method "
                                             + "does not return Result<T>, which carries the calls to approve",
                                     methodCreateInfo.getInterfaceName(), methodCreateInfo.getMethodName());
                         }
-                        // no call of the reply runs: the invocation ends here, and the marked reply is the pause
-                        committableChatMemory.add(ToolApprovalMarker.mark(aiMessage, pause.get()));
+                        // no call of the reply runs: the invocation ends here, and the marked reply is the suspension
+                        committableChatMemory.add(ToolApprovalMarker.mark(aiMessage, suspension.get()));
                         committableChatMemory.commit();
                         intermediateResponses.add(response);
-                        var pausedResult = Result.builder()
+                        var suspendedResult = Result.builder()
                                 .content(null)
                                 .tokenUsage(tokenUsageAccumulator)
                                 .sources(augmentationResult == null ? null : augmentationResult.contents())
                                 .toolExecutions(allToolExecutions)
                                 .intermediateResponses(intermediateResponses)
-                                .toolApprovalRequest(pause.get())
+                                .toolApprovalRequest(suspension.get())
                                 .build();
                         context.eventListenerRegistrar.fireEvent(
                                 AiServiceCompletedEvent.builder()
                                         .invocationContext(invocationContext)
-                                        .result(pausedResult)
+                                        .result(suspendedResult)
                                         .build());
-                        return pausedResult;
+                        return suspendedResult;
                     }
                 }
             }

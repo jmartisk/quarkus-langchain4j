@@ -176,7 +176,7 @@ public class QuarkusAiServiceTokenStream implements TokenStream {
     @Override
     public TokenStream onToolApprovalRequested(Consumer<ToolApprovalRequest> toolApprovalRequestedHandler) {
         if (toolApproval != null) {
-            toolApproval.pauseHandler = toolApprovalRequestedHandler;
+            toolApproval.suspendHandler = toolApprovalRequestedHandler;
         }
         return this;
     }
@@ -284,7 +284,7 @@ public class QuarkusAiServiceTokenStream implements TokenStream {
         }
 
         if (toolApproval != null && toolApproval.response != null) {
-            // nothing is sent to the model before the calls of the paused response ran
+            // nothing is sent to the model before the calls of the suspended response ran
             try {
                 handler.resume();
             } catch (Exception e) {

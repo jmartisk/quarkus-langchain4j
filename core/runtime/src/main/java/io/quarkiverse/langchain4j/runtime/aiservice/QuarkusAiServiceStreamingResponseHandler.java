@@ -520,7 +520,7 @@ public class QuarkusAiServiceStreamingResponseHandler implements StreamingChatRe
     /**
      * Runs the tool calls of a response of the model, and sends their results to the model.
      *
-     * @param resumedRound the round that paused, with each of its calls decided, when the invocation resumes;
+     * @param resumedRound the round that suspended, with each of its calls decided, when the invocation resumes;
      *        {@code null} for a response the model just gave
      */
     private void runToolRound(ChatResponse completeResponse, AiMessage aiMessage, ToolExecutionRound resumedRound) {
@@ -533,8 +533,8 @@ public class QuarkusAiServiceStreamingResponseHandler implements StreamingChatRe
                     "Something is wrong, exceeded the maximum number of tool calling round trips");
         }
         // With tool approval, the calls of the response are decided together before any of them runs, and before
-        // the response is stored, so that a paused response is stored with its mark. The round then runs each call
-        // as decided. A resumed round was decided when it paused, and its response is already in the chat memory.
+        // the response is stored, so that a suspended response is stored with its mark. The round then runs each call
+        // as decided. A resumed round was decided when it suspended, and its response is already in the chat memory.
         ToolExecutionRound round = resumedRound;
         if (resumedRound == null && toolApproval != null) {
             ToolServiceContext toolServiceContext = toolServiceContext();
@@ -546,11 +546,11 @@ public class QuarkusAiServiceStreamingResponseHandler implements StreamingChatRe
                 List<PendingToolCall> decidedCalls = context.toolService.decideRound(round, toolCallPolicy.get(),
                         aiMessage, messagesToSend(memoryId), toolServiceContext, invocationContext,
                         context.eventListenerRegistrar);
-                Optional<ToolApprovalRequest> pause = ToolService.toolApprovalRequest(decidedCalls, toolServiceContext);
-                if (pause.isPresent()) {
-                    // no call of the response runs: the stream ends here, and the marked response is the pause
-                    addToMemory(ToolApprovalMarker.mark(aiMessage, pause.get()));
-                    emitToolApprovalRequest(pause.get());
+                Optional<ToolApprovalRequest> suspension = ToolService.toolApprovalRequest(decidedCalls, toolServiceContext);
+                if (suspension.isPresent()) {
+                    // no call of the response runs: the stream ends here, and the marked response is the suspension
+                    addToMemory(ToolApprovalMarker.mark(aiMessage, suspension.get()));
+                    emitToolApprovalRequest(suspension.get());
                     return;
                 }
             }
@@ -718,8 +718,8 @@ public class QuarkusAiServiceStreamingResponseHandler implements StreamingChatRe
     }
 
     /**
-     * Resumes a paused invocation instead of calling the model: takes the pause off the chat memory, runs the calls
-     * of the paused response as decided, and continues with the model.
+     * Resumes a suspended invocation instead of calling the model: takes the suspension off the chat memory, runs the calls
+     * of the suspended response as decided, and continues with the model.
      */
     void resume() {
         executeTools(new Runnable() {
@@ -728,20 +728,20 @@ public class QuarkusAiServiceStreamingResponseHandler implements StreamingChatRe
                 ToolApprovalResponse response = toolApproval.response;
                 ToolServiceContext toolServiceContext = toolServiceContext();
                 ToolApprovalSupport.Resume resume = new ToolApprovalSupport.Resume();
-                AiMessage pausedAiMessage = ToolApprovalSupport.takeOffPause(context, response,
+                AiMessage suspendedAiMessage = ToolApprovalSupport.takeOffSuspension(context, response,
                         context.chatMemoryService.getChatMemory(memoryId), null, toolServiceContext, memoryId, resume);
                 try {
                     ToolService.recordCallsOfTheTurn(toolServiceContext,
                             ToolCallPolicyUtils.callsSinceTheUserMessage(messagesToSend(memoryId)));
                     ToolExecutionRound round = context.toolService.startRound(toolServiceContext, invocationContext,
                             context.eventListenerRegistrar);
-                    context.toolService.applyApprovals(round, pausedAiMessage.toolExecutionRequests(), response,
+                    context.toolService.applyApprovals(round, suspendedAiMessage.toolExecutionRequests(), response,
                             invocationContext, context.eventListenerRegistrar);
-                    runToolRound(ChatResponse.builder().aiMessage(pausedAiMessage).build(), pausedAiMessage, round);
+                    runToolRound(ChatResponse.builder().aiMessage(suspendedAiMessage).build(), suspendedAiMessage, round);
                 } catch (RuntimeException | Error failure) {
                     if (!(failure instanceof VirtualMachineError)) {
-                        // the pause is off: no call of the resumed response may stay without a result
-                        ToolApprovalMarker.storeMissingResults(resume.chatMemory, pausedAiMessage, failure);
+                        // the suspension is off: no call of the resumed response may stay without a result
+                        ToolApprovalMarker.storeMissingResults(resume.chatMemory, suspendedAiMessage, failure);
                     }
                     throw failure;
                 }
@@ -750,18 +750,18 @@ public class QuarkusAiServiceStreamingResponseHandler implements StreamingChatRe
     }
 
     private void emitToolApprovalRequest(ToolApprovalRequest toolApprovalRequest) {
-        Consumer<ToolApprovalRequest> pauseHandler = toolApproval.pauseHandler;
-        if (pauseHandler == null) {
+        Consumer<ToolApprovalRequest> suspendHandler = toolApproval.suspendHandler;
+        if (suspendHandler == null) {
             throw new IllegalConfigurationException("Tool calls of the AI service method '"
                     + methodCreateInfo.getInterfaceName() + "#" + methodCreateInfo.getMethodName()
-                    + "' wait for approval, but nothing handles the pause: set onToolApprovalRequested on the TokenStream");
+                    + "' wait for approval, but nothing handles the suspension: set onToolApprovalRequested on the TokenStream");
         }
         execute(new Runnable() {
             @Override
             public void run() {
                 try {
                     fireInvocationComplete(toolApprovalRequest);
-                    pauseHandler.accept(toolApprovalRequest);
+                    suspendHandler.accept(toolApprovalRequest);
                 } finally {
                     shutdown(); // Terminal event, we can shutdown the executor
                 }

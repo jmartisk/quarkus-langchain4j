@@ -91,14 +91,14 @@ public class QuarkusAiServiceContext extends AiServiceContext {
     }
 
     /**
-     * Tells the {@link ToolService} that an invocation of this AI service can pause, because one of its {@code @Tool}
+     * Tells the {@link ToolService} that an invocation of this AI service can suspend, because one of its {@code @Tool}
      * methods requires approval.
      * <p>
      * The {@link ToolService} otherwise only knows the tools that are registered on it as {@code AiServiceTool}s, which
      * the tools of a Quarkus AI service are not (the ones of a {@code @ToolBox} are not even tools of the service).
-     * What a method needs to pause was validated when the application was built.
+     * What a method needs to suspend was validated when the application was built.
      */
-    public void pauseForMarkedTools() {
+    public void suspendForMarkedTools() {
         toolService.toolApprovalEnabled(true);
     }
 

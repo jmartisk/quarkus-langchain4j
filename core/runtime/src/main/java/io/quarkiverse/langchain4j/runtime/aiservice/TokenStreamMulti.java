@@ -135,7 +135,7 @@ class TokenStreamMulti extends AbstractMulti<ChatEvent> implements Multi<ChatEve
             stream.onToolApprovalRequested(new Consumer<ToolApprovalRequest>() {
                 @Override
                 public void accept(ToolApprovalRequest toolApprovalRequest) {
-                    // the pause ends the stream, instead of a ChatCompletedEvent
+                    // the suspension ends the stream, instead of a ChatCompletedEvent
                     processor.onNext(new ChatEvent.ToolApprovalRequestedEvent(toolApprovalRequest));
                     processor.onComplete();
                 }

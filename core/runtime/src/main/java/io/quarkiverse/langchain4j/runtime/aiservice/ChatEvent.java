@@ -46,7 +46,7 @@ public class ChatEvent {
          */
         ToolExecuted,
         /**
-         * Indicates that the invocation paused because tool calls wait for approval: it is the last event of the
+         * Indicates that the invocation suspended because tool calls wait for approval: it is the last event of the
          * stream, instead of {@link #Completed}.
          */
         ToolApprovalRequested,
@@ -130,7 +130,7 @@ public class ChatEvent {
     }
 
     /**
-     * Event emitted when the invocation pauses because tool calls of the model must be approved before they run.
+     * Event emitted when the invocation suspends because tool calls of the model must be approved before they run.
      * It ends the stream: no {@link ChatCompletedEvent} follows. The application resumes the invocation with the
      * method of the AI service that takes a {@code ToolApprovalResponse}.
      */

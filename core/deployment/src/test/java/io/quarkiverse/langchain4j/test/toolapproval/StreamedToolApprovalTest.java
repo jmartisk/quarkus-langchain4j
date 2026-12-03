@@ -28,7 +28,7 @@ import io.quarkus.test.QuarkusExtensionTest;
 import io.smallrye.mutiny.Multi;
 
 /**
- * Streamed AI service methods pause and resume too: a {@code Multi<ChatEvent>} ends with a
+ * Streamed AI service methods suspend and resume too: a {@code Multi<ChatEvent>} ends with a
  * {@link ChatEvent.ToolApprovalRequestedEvent}, and a {@link TokenStream} calls {@code onToolApprovalRequested}.
  */
 public class StreamedToolApprovalTest {
@@ -61,11 +61,11 @@ public class StreamedToolApprovalTest {
 
     @Test
     @ActivateRequestContext
-    void multiEndsWithThePauseAndResumes() {
-        List<ChatEvent> paused = assistant.chat("multi", "Send 50 EUR to Bob").collect().asList().await().indefinitely();
+    void multiEndsWithTheSuspensionAndResumes() {
+        List<ChatEvent> suspended = assistant.chat("multi", "Send 50 EUR to Bob").collect().asList().await().indefinitely();
 
         assertThat(BankTools.CALLS).isEmpty();
-        ChatEvent last = paused.get(paused.size() - 1);
+        ChatEvent last = suspended.get(suspended.size() - 1);
         assertThat(last).isInstanceOf(ChatEvent.ToolApprovalRequestedEvent.class);
         ToolApprovalRequest request = ((ChatEvent.ToolApprovalRequestedEvent) last).getToolApprovalRequest();
         assertThat(request.toolCallsToApprove()).hasSize(1);
@@ -83,9 +83,9 @@ public class StreamedToolApprovalTest {
     @Test
     @ActivateRequestContext
     void multiRejectedCallDoesNotRun() {
-        List<ChatEvent> paused = assistant.chat("multi-reject", "Send 50 EUR to Bob").collect().asList().await()
+        List<ChatEvent> suspended = assistant.chat("multi-reject", "Send 50 EUR to Bob").collect().asList().await()
                 .indefinitely();
-        ToolApprovalRequest request = ((ChatEvent.ToolApprovalRequestedEvent) paused.get(paused.size() - 1))
+        ToolApprovalRequest request = ((ChatEvent.ToolApprovalRequestedEvent) suspended.get(suspended.size() - 1))
                 .getToolApprovalRequest();
 
         List<ChatEvent> resumed = assistant.resume("multi-reject", request.rejectAll("Not approved")).collect().asList()
@@ -98,13 +98,13 @@ public class StreamedToolApprovalTest {
 
     @Test
     @ActivateRequestContext
-    void tokenStreamPausesAndResumes() throws Exception {
-        Object paused = run(assistant.chatTokens("tokens", "Send 50 EUR to Bob"));
+    void tokenStreamSuspendsAndResumes() throws Exception {
+        Object suspended = run(assistant.chatTokens("tokens", "Send 50 EUR to Bob"));
 
         assertThat(BankTools.CALLS).isEmpty();
-        assertThat(paused).isInstanceOf(ToolApprovalRequest.class);
+        assertThat(suspended).isInstanceOf(ToolApprovalRequest.class);
 
-        Object resumed = run(assistant.resumeTokens("tokens", ((ToolApprovalRequest) paused).approveAll()));
+        Object resumed = run(assistant.resumeTokens("tokens", ((ToolApprovalRequest) suspended).approveAll()));
 
         assertThat(BankTools.CALLS).containsExactly("getBalance", "transferMoney");
         assertThat(resumed).isInstanceOf(ChatResponse.class);
