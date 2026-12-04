@@ -19,6 +19,7 @@ import dev.langchain4j.model.image.ImageModel;
 import dev.langchain4j.service.AiServiceContext;
 import dev.langchain4j.service.tool.ToolProvider;
 import dev.langchain4j.service.tool.ToolService;
+import dev.langchain4j.service.tool.policy.ToolCallApprover;
 import dev.langchain4j.service.tool.policy.ToolCallPolicy;
 import dev.langchain4j.service.tool.search.ToolSearchService;
 import io.quarkiverse.langchain4j.ModelName;
@@ -80,6 +81,10 @@ public class QuarkusAiServiceContext extends AiServiceContext {
     public void toolCallPolicy(ToolCallPolicy toolCallPolicy) {
         this.toolCallPolicy = toolCallPolicy;
         this.toolService.toolCallPolicy(toolCallPolicy);
+    }
+
+    public void toolCallApprover(ToolCallApprover toolCallApprover) {
+        this.toolService.toolCallApprover(toolCallApprover);
     }
 
     public boolean hasToolCallPolicy() {

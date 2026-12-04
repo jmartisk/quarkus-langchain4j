@@ -35,7 +35,12 @@ import dev.langchain4j.service.MemoryId;
 import dev.langchain4j.service.Result;
 import dev.langchain4j.service.UserMessage;
 import dev.langchain4j.service.tool.policy.PendingToolCall;
+import dev.langchain4j.service.tool.policy.RequestedToolCall;
 import dev.langchain4j.service.tool.policy.ToolApprovalResponse;
+import dev.langchain4j.service.tool.policy.ToolCallApprover;
+import dev.langchain4j.service.tool.policy.ToolCallApproverDecision;
+import dev.langchain4j.service.tool.policy.ToolCallApproverRequest;
+import dev.langchain4j.service.tool.policy.ToolCallApproverResult;
 import dev.langchain4j.service.tool.policy.ToolCallPolicy;
 import dev.langchain4j.service.tool.policy.ToolCallPolicyDecision;
 import dev.langchain4j.service.tool.policy.ToolCallPolicyRequest;
@@ -49,13 +54,13 @@ import io.quarkiverse.langchain4j.testing.internal.WiremockAware;
 import io.quarkus.test.QuarkusExtensionTest;
 
 /**
- * The tool call policy of an AI service decides before {@code quarkus.langchain4j.mcp.<client>.require-approval}
- * does: a call that the policy approves runs without a person, a call that it denies never runs, and a call that it
- * only allows still waits for approval.
+ * An AI service decides about the calls that {@code quarkus.langchain4j.mcp.<client>.require-approval} requires
+ * approval for: a call that its tool call policy denies never runs, a call that its tool call approver approves runs
+ * without a person, and a call that the approver escalates waits for a person.
  */
-public class McpToolApprovalWithPolicyTest extends WiremockAware {
+public class McpToolApprovalWithApproverTest extends WiremockAware {
 
-    private static final String BANK_PATH = "/mcp/tool-approval-with-policy/bank";
+    private static final String BANK_PATH = "/mcp/tool-approval-with-approver/bank";
 
     // language=JSON
     private static final McpTool TRANSFER_MONEY = new McpTool("transfer_money", """
@@ -77,7 +82,8 @@ public class McpToolApprovalWithPolicyTest extends WiremockAware {
     static QuarkusExtensionTest unitTest = new QuarkusExtensionTest()
             .setArchiveProducer(() -> ShrinkWrap.create(JavaArchive.class)
                     .addClasses(Assistant.class, TransferChatModel.class, TransferChatModelSupplier.class,
-                            TransferPolicy.class, TransferPolicySupplier.class)
+                            TransferPolicy.class, TransferPolicySupplier.class, TransferApprover.class,
+                            TransferApproverSupplier.class)
                     .addPackage(McpMockServer.class.getPackage()))
             .overrideConfigKey("quarkus.langchain4j.mcp.bank.transport-type", "streamable-http")
             .overrideConfigKey("quarkus.langchain4j.mcp.bank.require-approval", "always")
@@ -85,7 +91,7 @@ public class McpToolApprovalWithPolicyTest extends WiremockAware {
             .overrideRuntimeConfigKey("quarkus.langchain4j.mcp.bank.protocol-version", ModernMcpMockServer.PROTOCOL_VERSION)
             .overrideRuntimeConfigKey("quarkus.langchain4j.mcp.bank.url", wiremockUrlForConfig(BANK_PATH));
 
-    @RegisterAiService(chatLanguageModelSupplier = TransferChatModelSupplier.class, toolCallPolicySupplier = TransferPolicySupplier.class)
+    @RegisterAiService(chatLanguageModelSupplier = TransferChatModelSupplier.class, toolCallPolicySupplier = TransferPolicySupplier.class, toolCallApproverSupplier = TransferApproverSupplier.class)
     public interface Assistant {
 
         @McpToolBox("bank")
@@ -109,7 +115,7 @@ public class McpToolApprovalWithPolicyTest extends WiremockAware {
 
     @Test
     @ActivateRequestContext
-    void aCallThePolicyApprovesRunsWithoutAPerson() {
+    void aCallTheApproverApprovesRunsWithoutAPerson() {
         Result<String> result = assistant.chat("approved", "Send 50 EUR to Bob");
 
         assertThat(result.toolApprovalRequest()).isNull();
@@ -119,7 +125,7 @@ public class McpToolApprovalWithPolicyTest extends WiremockAware {
 
     @Test
     @ActivateRequestContext
-    void aCallThePolicyOnlyAllowsStillWaitsForApproval() {
+    void aCallTheApproverEscalatesWaitsForAPerson() {
         Result<String> suspended = assistant.chat("allowed", "Send 500 EUR to Bob");
 
         assertThat(suspended.toolApprovalRequest()).isNotNull();
@@ -150,28 +156,49 @@ public class McpToolApprovalWithPolicyTest extends WiremockAware {
     }
 
     /**
-     * Approves transfers up to 100 EUR itself, denies transfers to Mallory, and leaves the other calls to what the
-     * MCP client requires.
+     * Denies transfers to Mallory, and leaves the other calls to what the MCP client requires.
      */
     public static class TransferPolicy implements ToolCallPolicy {
-
-        private static final Pattern AMOUNT = Pattern.compile("\"amount\":(\\d+)");
 
         @Override
         public ToolCallPolicyResult decide(ToolCallPolicyRequest request) {
             List<ToolCallPolicyDecision> decisions = new ArrayList<>();
-            for (ToolExecutionRequest call : request.toolExecutionRequests()) {
-                // a test shortcut: a real policy parses the JSON arguments
-                Matcher amount = AMOUNT.matcher(call.arguments());
-                if (call.arguments().contains("\"Mallory\"")) {
+            for (RequestedToolCall call : request.toolCalls()) {
+                if ("Mallory".equals(call.argumentsAsMap().get("recipient"))) {
                     decisions.add(ToolCallPolicyDecision.deny("Transfers to Mallory are not allowed."));
-                } else if (amount.find() && Integer.parseInt(amount.group(1)) <= 100) {
-                    decisions.add(ToolCallPolicyDecision.approve());
                 } else {
                     decisions.add(ToolCallPolicyDecision.allow());
                 }
             }
             return ToolCallPolicyResult.from(decisions);
+        }
+    }
+
+    /**
+     * Approves transfers up to 100 EUR in the place of a person, and escalates the others.
+     */
+    public static class TransferApprover implements ToolCallApprover {
+
+        @Override
+        public ToolCallApproverResult decide(ToolCallApproverRequest request) {
+            List<ToolCallApproverDecision> decisions = new ArrayList<>();
+            for (PendingToolCall call : request.toolCallsToApprove()) {
+                if (((Number) call.argumentsAsMap().get("amount")).intValue() <= 100) {
+                    decisions.add(ToolCallApproverDecision.approve());
+                } else {
+                    decisions.add(ToolCallApproverDecision.escalate("Transfer over 100 EUR"));
+                }
+            }
+            return ToolCallApproverResult.from(decisions);
+        }
+    }
+
+    @ApplicationScoped
+    public static class TransferApproverSupplier implements Supplier<ToolCallApprover> {
+
+        @Override
+        public ToolCallApprover get() {
+            return new TransferApprover();
         }
     }
 

@@ -604,6 +604,18 @@ public class AiServicesProcessor {
                 }
             }
 
+            DotName toolCallApproverClassName = LangChain4jDotNames.BEAN_IF_EXISTS_TOOL_CALL_APPROVER_SUPPLIER;
+            AnnotationValue toolCallApproverValue = instance.value("toolCallApproverSupplier");
+            if (toolCallApproverValue != null) {
+                if (LangChain4jDotNames.NO_TOOL_CALL_APPROVER_SUPPLIER.equals(toolCallApproverValue.asClass().name())) {
+                    toolCallApproverClassName = null;
+                } else {
+                    toolCallApproverClassName = toolCallApproverValue.asClass().name();
+                    validateSupplierAndRegister(toolCallApproverClassName, index, reflectiveClassProducer,
+                            unremovableBeanProducer);
+                }
+            }
+
             DotName toolSearchStrategyClassName = LangChain4jDotNames.BEAN_IF_EXISTS_TOOL_SEARCH_STRATEGY_SUPPLIER;
             AnnotationValue toolSearchStrategyValue = instance.value("toolSearchStrategySupplier");
             if (toolSearchStrategyValue != null) {
@@ -755,7 +767,8 @@ public class AiServicesProcessor {
                     chatMemoryFlushStrategySupplierClassDotName,
                     skillNames,
                     hasMethodLevelSkills,
-                    toolCallPolicyClassName));
+                    toolCallPolicyClassName,
+                    toolCallApproverClassName));
 
         }
         toolProviderProducer.produce(new ToolProviderMetaBuildItem(toolProviderInfos));
@@ -1283,6 +1296,8 @@ public class AiServicesProcessor {
         boolean needsToolSearchStrategyBean = false;
         boolean needsToolCallPolicyBean = false;
         Set<DotName> allToolCallPolicySuppliers = new HashSet<>();
+        boolean needsToolCallApproverBean = false;
+        Set<DotName> allToolCallApproverSuppliers = new HashSet<>();
         Set<DotName> allToolNames = new HashSet<>();
         Set<DotName> allToolProviders = new HashSet<>();
         Set<DotName> allToolSearchStrategies = new HashSet<>();
@@ -1322,6 +1337,10 @@ public class AiServicesProcessor {
 
             String toolCallPolicySupplierClassName = (bi.getToolCallPolicyClassDotName() != null
                     ? bi.getToolCallPolicyClassDotName().toString()
+                    : null);
+
+            String toolCallApproverSupplierClassName = (bi.getToolCallApproverClassDotName() != null
+                    ? bi.getToolCallApproverClassDotName().toString()
                     : null);
 
             String toolSearchStrategySupplierClassName = (bi.getToolSearchStrategyClassDotName() != null
@@ -1466,7 +1485,8 @@ public class AiServicesProcessor {
                                     defaultMemoryIdProviderClassName,
                                     bi.getSkillNames(),
                                     registerInvocationSummaryListener,
-                                    toolCallPolicySupplierClassName)))
+                                    toolCallPolicySupplierClassName,
+                                    toolCallApproverSupplierClassName)))
                     .setRuntimeInit()
                     .addQualifier()
                     .annotation(LangChain4jDotNames.QUARKUS_AI_SERVICE_CONTEXT_QUALIFIER).addValue("value", serviceClassName)
@@ -1605,6 +1625,17 @@ public class AiServicesProcessor {
                 allToolCallPolicySuppliers.add(toolCallPolicySupplier);
             }
 
+            if (RegisterAiService.BeanIfExistsToolCallApproverSupplier.class.getName()
+                    .equals(toolCallApproverSupplierClassName)) {
+                configurator.addInjectionPoint(ParameterizedType.create(DotNames.CDI_INSTANCE,
+                        new Type[] { ClassType.create(LangChain4jDotNames.TOOL_CALL_APPROVER) }, null));
+                needsToolCallApproverBean = true;
+            } else if (toolCallApproverSupplierClassName != null) {
+                DotName toolCallApproverSupplier = DotName.createSimple(toolCallApproverSupplierClassName);
+                configurator.addInjectionPoint(ClassType.create(toolCallApproverSupplier));
+                allToolCallApproverSuppliers.add(toolCallApproverSupplier);
+            }
+
             configurator
                     .addInjectionPoint(ParameterizedType.create(DotNames.CDI_INSTANCE,
                             new Type[] { ClassType.create(OutputGuardrail.class) }, null))
@@ -1655,6 +1686,12 @@ public class AiServicesProcessor {
         }
         if (!allToolCallPolicySuppliers.isEmpty()) {
             unremovableProducer.produce(UnremovableBeanBuildItem.beanTypes(allToolCallPolicySuppliers));
+        }
+        if (needsToolCallApproverBean) {
+            unremovableProducer.produce(UnremovableBeanBuildItem.beanTypes(LangChain4jDotNames.TOOL_CALL_APPROVER));
+        }
+        if (!allToolCallApproverSuppliers.isEmpty()) {
+            unremovableProducer.produce(UnremovableBeanBuildItem.beanTypes(allToolCallApproverSuppliers));
         }
         if (!allToolNames.isEmpty()) {
             unremovableProducer.produce(UnremovableBeanBuildItem.beanTypes(allToolNames));

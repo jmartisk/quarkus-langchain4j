@@ -42,5 +42,6 @@ public record DeclarativeAiServiceCreateInfo(
         String defaultMemoryIdProviderClassName,
         List<String> skillNames,
         boolean registerInvocationSummaryListener,
-        String toolCallPolicySupplier) {
+        String toolCallPolicySupplier,
+        String toolCallApproverSupplier) {
 }

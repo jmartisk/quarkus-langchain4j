@@ -11,6 +11,7 @@ import dev.langchain4j.data.message.ToolExecutionResultMessage;
 import dev.langchain4j.model.image.ImageModel;
 import dev.langchain4j.service.AiServiceContext;
 import dev.langchain4j.service.AiServices;
+import dev.langchain4j.service.tool.policy.ToolCallApprover;
 import dev.langchain4j.service.tool.policy.ToolCallPolicy;
 import dev.langchain4j.service.tool.search.ToolSearchService;
 import dev.langchain4j.service.tool.search.ToolSearchStrategy;
@@ -60,6 +61,12 @@ public class QuarkusAiServicesFactory implements AiServicesFactory {
         @Override
         public AiServices<T> toolCallPolicy(ToolCallPolicy toolCallPolicy) {
             quarkusAiServiceContext().toolCallPolicy(toolCallPolicy);
+            return this;
+        }
+
+        @Override
+        public AiServices<T> toolCallApprover(ToolCallApprover toolCallApprover) {
+            quarkusAiServiceContext().toolCallApprover(toolCallApprover);
             return this;
         }
 

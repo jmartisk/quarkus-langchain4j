@@ -25,6 +25,7 @@ import dev.langchain4j.rag.content.retriever.ContentRetriever;
 import dev.langchain4j.rag.query.Query;
 import dev.langchain4j.service.AiServices;
 import dev.langchain4j.service.tool.ToolProvider;
+import dev.langchain4j.service.tool.policy.ToolCallApprover;
 import dev.langchain4j.service.tool.policy.ToolCallPolicy;
 import dev.langchain4j.service.tool.search.ToolSearchStrategy;
 import dev.langchain4j.store.memory.chat.ChatMemoryStore;
@@ -216,10 +217,21 @@ public @interface RegisterAiService {
      * tool call policy otherwise. To use a specific instance, provide a custom {@link Supplier<ToolCallPolicy>}.
      * Use {@link NoToolCallPolicySupplier} to explicitly opt out even when such a bean is present.
      * <p>
-     * The calls of tools marked with {@code @Tool(requiresApproval = true)} must be approved whatever the policy,
-     * unless the policy approves them itself.
+     * The calls of tools marked with {@code @Tool(requiresApproval = true)} must be approved whatever the policy
+     * allows. A {@link #toolCallApproverSupplier() tool call approver} can approve them in the place of a person.
      */
     Class<? extends Supplier<ToolCallPolicy>> toolCallPolicySupplier() default BeanIfExistsToolCallPolicySupplier.class;
+
+    /**
+     * Configures the {@link ToolCallApprover} that decides the tool calls that must be approved, before a person is
+     * asked: it approves a call, rejects it, or escalates it to a person. Only the escalated calls suspend the
+     * invocation. Without an approver, every call that must be approved is left to a person.
+     * <p>
+     * By default, Quarkus will use a CDI bean that implements {@link ToolCallApprover} if exactly one exists, and no
+     * tool call approver otherwise. To use a specific instance, provide a custom {@link Supplier<ToolCallApprover>}.
+     * Use {@link NoToolCallApproverSupplier} to explicitly opt out even when such a bean is present.
+     */
+    Class<? extends Supplier<ToolCallApprover>> toolCallApproverSupplier() default BeanIfExistsToolCallApproverSupplier.class;
 
     /**
      * By default, after first tool call execution, in subsequent prompts the {@code toolChoice} of
@@ -449,6 +461,30 @@ public @interface RegisterAiService {
 
         @Override
         public ToolCallPolicy get() {
+            throw new UnsupportedOperationException("should never be called");
+        }
+    }
+
+    /**
+     * Marker that is used to tell Quarkus to use the {@link ToolCallApprover} that the user has configured as a CDI
+     * bean. If no such bean exists, then no tool call approver will be used.
+     */
+    final class BeanIfExistsToolCallApproverSupplier implements Supplier<ToolCallApprover> {
+
+        @Override
+        public ToolCallApprover get() {
+            throw new UnsupportedOperationException("should never be called");
+        }
+    }
+
+    /**
+     * Marker that is used when the user does not want any tool call approver, even if a CDI bean implementing
+     * {@link ToolCallApprover} exists.
+     */
+    final class NoToolCallApproverSupplier implements Supplier<ToolCallApprover> {
+
+        @Override
+        public ToolCallApprover get() {
             throw new UnsupportedOperationException("should never be called");
         }
     }

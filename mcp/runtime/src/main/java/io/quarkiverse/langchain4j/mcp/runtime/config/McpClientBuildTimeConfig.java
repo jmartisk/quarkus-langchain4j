@@ -46,8 +46,8 @@ public interface McpClientBuildTimeConfig {
      * {@code Multi<ChatEvent>}, and its AI service needs a chat memory and a method that takes a
      * {@code ToolApprovalResponse} to resume the invocation. This is validated when the application is built.
      * <p>
-     * A {@code ToolCallPolicy} of the AI service decides first: a call that it approves runs without a person, and a
-     * call that it denies does not run.
+     * A call that a {@code ToolCallPolicy} of the AI service denies does not run, and a call that a
+     * {@code ToolCallApprover} of the AI service approves runs without a person.
      * <p>
      * {@code side-effects} relies on what the MCP server says about its own tools: use it only with servers you trust.
      */

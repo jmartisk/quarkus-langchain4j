@@ -23,6 +23,7 @@ import dev.langchain4j.rag.RetrievalAugmentor;
 import dev.langchain4j.service.tool.ToolArgumentsErrorHandler;
 import dev.langchain4j.service.tool.ToolExecutionErrorHandler;
 import dev.langchain4j.service.tool.ToolProvider;
+import dev.langchain4j.service.tool.policy.ToolCallApprover;
 import dev.langchain4j.service.tool.policy.ToolCallPolicy;
 import dev.langchain4j.service.tool.search.ToolSearchService;
 import dev.langchain4j.service.tool.search.ToolSearchStrategy;
@@ -61,6 +62,8 @@ public class AiServicesRecorder {
     private static final TypeLiteral<Instance<ToolSearchStrategy>> TOOL_SEARCH_STRATEGY_TYPE_LITERAL = new TypeLiteral<>() {
     };
     private static final TypeLiteral<Instance<ToolCallPolicy>> TOOL_CALL_POLICY_TYPE_LITERAL = new TypeLiteral<>() {
+    };
+    private static final TypeLiteral<Instance<ToolCallApprover>> TOOL_CALL_APPROVER_TYPE_LITERAL = new TypeLiteral<>() {
     };
 
     // the key is the interface's class name
@@ -275,6 +278,26 @@ public class AiServicesRecorder {
                         }
                         if (toolCallPolicy != null) {
                             quarkusAiServices.toolCallPolicy(toolCallPolicy);
+                        }
+                    }
+
+                    if (info.toolCallApproverSupplier() != null) {
+                        ToolCallApprover toolCallApprover = null;
+                        if (RegisterAiService.BeanIfExistsToolCallApproverSupplier.class.getName()
+                                .equals(info.toolCallApproverSupplier())) {
+                            Instance<ToolCallApprover> instance = creationalContext
+                                    .getInjectedReference(TOOL_CALL_APPROVER_TYPE_LITERAL);
+                            if (instance.isResolvable()) {
+                                toolCallApprover = instance.get();
+                            }
+                        } else {
+                            Class<?> supplierClass = loadClass(info.toolCallApproverSupplier());
+                            Supplier<? extends ToolCallApprover> supplier = (Supplier<? extends ToolCallApprover>) creationalContext
+                                    .getInjectedReference(supplierClass);
+                            toolCallApprover = supplier.get();
+                        }
+                        if (toolCallApprover != null) {
+                            quarkusAiServices.toolCallApprover(toolCallApprover);
                         }
                     }
 

@@ -17,10 +17,10 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 
 import dev.langchain4j.agent.tool.Tool;
-import dev.langchain4j.agent.tool.ToolExecutionRequest;
 import dev.langchain4j.service.MemoryId;
 import dev.langchain4j.service.Result;
 import dev.langchain4j.service.UserMessage;
+import dev.langchain4j.service.tool.policy.RequestedToolCall;
 import dev.langchain4j.service.tool.policy.ToolApprovalResponse;
 import dev.langchain4j.service.tool.policy.ToolCallPolicy;
 import dev.langchain4j.service.tool.policy.ToolCallPolicyDecision;
@@ -75,8 +75,8 @@ public class ToolCallPolicyBeanTest {
         @Override
         public ToolCallPolicyResult decide(ToolCallPolicyRequest request) {
             List<ToolCallPolicyDecision> decisions = new ArrayList<>();
-            for (ToolExecutionRequest call : request.toolExecutionRequests()) {
-                if (call.name().equals("transferMoney")) {
+            for (RequestedToolCall call : request.toolCalls()) {
+                if (call.toolName().equals("transferMoney")) {
                     decisions.add(ToolCallPolicyDecision.requireApproval("Money leaves the account"));
                 } else {
                     decisions.add(ToolCallPolicyDecision.deny("No balance for you"));
