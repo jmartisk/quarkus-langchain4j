@@ -120,7 +120,7 @@ public class McpToolApprovalTest extends WiremockAware {
         assertThat(request).isNotNull();
         assertThat(request.toolCalls()).extracting(PendingToolCall::outcome)
                 .containsExactly(PendingToolCall.Outcome.ALLOWED, PendingToolCall.Outcome.APPROVAL_REQUIRED);
-        assertThat(request.toolCallsToApprove().get(0).toolExecutionRequest().name()).isEqualTo("transfer_money");
+        assertThat(request.toolCallsRequiringApproval().get(0).toolExecutionRequest().name()).isEqualTo("transfer_money");
         wiremock().verifyThat(0, toolCallOf("get_balance"));
         wiremock().verifyThat(0, toolCallOf("transfer_money"));
     }

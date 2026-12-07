@@ -63,8 +63,8 @@ public class ToolCallApproverBeanTest {
         @Override
         public ToolCallApproverResult decide(ToolCallApproverRequest request) {
             List<ToolCallApproverDecision> decisions = new ArrayList<>();
-            for (PendingToolCall call : request.toolCallsToApprove()) {
-                if (((Number) call.argumentsAsMap().get("amount")).intValue() <= 100) {
+            for (PendingToolCall call : request.toolCallsRequiringApproval()) {
+                if (((Number) call.toolArgumentsAsMap().get("amount")).intValue() <= 100) {
                     decisions.add(ToolCallApproverDecision.approve());
                 } else {
                     decisions.add(ToolCallApproverDecision.escalate());
@@ -101,6 +101,6 @@ public class ToolCallApproverBeanTest {
         Result<String> suspended = personalAssistant.chat("no-approver", "Send 50 EUR to Bob");
 
         assertThat(BankTools.CALLS).isEmpty();
-        assertThat(suspended.toolApprovalRequest().toolCallsToApprove()).hasSize(1);
+        assertThat(suspended.toolApprovalRequest().toolCallsRequiringApproval()).hasSize(1);
     }
 }

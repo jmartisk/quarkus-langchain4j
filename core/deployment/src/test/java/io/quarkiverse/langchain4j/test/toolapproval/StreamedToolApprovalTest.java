@@ -68,7 +68,7 @@ public class StreamedToolApprovalTest {
         ChatEvent last = suspended.get(suspended.size() - 1);
         assertThat(last).isInstanceOf(ChatEvent.ToolApprovalRequestedEvent.class);
         ToolApprovalRequest request = ((ChatEvent.ToolApprovalRequestedEvent) last).getToolApprovalRequest();
-        assertThat(request.toolCallsToApprove()).hasSize(1);
+        assertThat(request.toolCallsRequiringApproval()).hasSize(1);
 
         List<ChatEvent> resumed = assistant.resume("multi", request.approveAll()).collect().asList().await()
                 .indefinitely();

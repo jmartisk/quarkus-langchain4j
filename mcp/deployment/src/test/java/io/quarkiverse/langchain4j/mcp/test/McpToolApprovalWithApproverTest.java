@@ -164,7 +164,7 @@ public class McpToolApprovalWithApproverTest extends WiremockAware {
         public ToolCallPolicyResult decide(ToolCallPolicyRequest request) {
             List<ToolCallPolicyDecision> decisions = new ArrayList<>();
             for (RequestedToolCall call : request.toolCalls()) {
-                if ("Mallory".equals(call.argumentsAsMap().get("recipient"))) {
+                if ("Mallory".equals(call.toolArgumentsAsMap().get("recipient"))) {
                     decisions.add(ToolCallPolicyDecision.deny("Transfers to Mallory are not allowed."));
                 } else {
                     decisions.add(ToolCallPolicyDecision.allow());
@@ -182,8 +182,8 @@ public class McpToolApprovalWithApproverTest extends WiremockAware {
         @Override
         public ToolCallApproverResult decide(ToolCallApproverRequest request) {
             List<ToolCallApproverDecision> decisions = new ArrayList<>();
-            for (PendingToolCall call : request.toolCallsToApprove()) {
-                if (((Number) call.argumentsAsMap().get("amount")).intValue() <= 100) {
+            for (PendingToolCall call : request.toolCallsRequiringApproval()) {
+                if (((Number) call.toolArgumentsAsMap().get("amount")).intValue() <= 100) {
                     decisions.add(ToolCallApproverDecision.approve());
                 } else {
                     decisions.add(ToolCallApproverDecision.escalate("Transfer over 100 EUR"));

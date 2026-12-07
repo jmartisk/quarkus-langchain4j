@@ -61,8 +61,8 @@ public class ToolRequiringApprovalTest {
         assertThat(request).isNotNull();
         assertThat(request.toolCalls()).hasSize(2);
         assertThat(request.toolCalls().get(0).outcome()).isEqualTo(PendingToolCall.Outcome.ALLOWED);
-        assertThat(request.toolCallsToApprove()).hasSize(1);
-        assertThat(request.toolCallsToApprove().get(0).toolExecutionRequest().name()).isEqualTo("transferMoney");
+        assertThat(request.toolCallsRequiringApproval()).hasSize(1);
+        assertThat(request.toolCallsRequiringApproval().get(0).toolExecutionRequest().name()).isEqualTo("transferMoney");
     }
 
     @Test
