@@ -2,6 +2,7 @@ package io.quarkiverse.langchain4j.test.toolapproval;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.context.control.ActivateRequestContext;
 import jakarta.inject.Inject;
 
@@ -32,6 +33,7 @@ public class ToolBoxRequiringApprovalTest {
                             ToolCallingChatModel.ModelSupplier.class));
 
     @RegisterAiService(chatLanguageModelSupplier = ToolCallingChatModel.ModelSupplier.class)
+    @ApplicationScoped
     public interface Assistant {
 
         @ToolBox(BankTools.class)

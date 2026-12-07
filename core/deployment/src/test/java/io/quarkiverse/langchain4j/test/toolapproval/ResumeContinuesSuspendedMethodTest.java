@@ -53,6 +53,7 @@ public class ResumeContinuesSuspendedMethodTest {
     }
 
     @RegisterAiService(chatLanguageModelSupplier = JsonCapableChatModelSupplier.class, tools = BankTools.class)
+    @ApplicationScoped
     public interface Assistant {
 
         @OutputGuardrails(Shouting.class)

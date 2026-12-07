@@ -41,6 +41,7 @@ public class ToolCallPolicyBeanTest {
                             ToolCallingChatModel.ModelSupplier.class));
 
     @RegisterAiService(chatLanguageModelSupplier = ToolCallingChatModel.ModelSupplier.class, tools = UnmarkedBankTools.class)
+    @ApplicationScoped
     public interface Assistant {
 
         Result<String> chat(@MemoryId String memoryId, @UserMessage String message);

@@ -7,6 +7,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 
+import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.context.control.ActivateRequestContext;
 import jakarta.inject.Inject;
 
@@ -40,6 +41,7 @@ public class StreamedToolApprovalTest {
                             ToolCallingStreamingChatModel.class, ToolCallingStreamingChatModel.ModelSupplier.class));
 
     @RegisterAiService(streamingChatLanguageModelSupplier = ToolCallingStreamingChatModel.ModelSupplier.class, tools = BankTools.class)
+    @ApplicationScoped
     public interface Assistant {
 
         Multi<ChatEvent> chat(@MemoryId String memoryId, @UserMessage String message);

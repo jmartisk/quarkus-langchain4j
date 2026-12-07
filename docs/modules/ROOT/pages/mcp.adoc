@@ -324,6 +324,7 @@ Your application shows them to a person and resumes the invocation with the deci
 [source,java]
 ----
 @RegisterAiService
+@ApplicationScoped // not request scoped, see below
 public interface Assistant {
 
     @McpToolBox("github")
@@ -347,7 +348,9 @@ if (request != null) {
 
 A method that uses such a client must return `Result<T>`, `TokenStream` or `Multi<ChatEvent>`, and its AI service needs a chat memory and a method that takes a `ToolApprovalResponse`.
 That resume method returns the same type as the method that suspended (`Result<String>`, `TokenStream` and `Multi<ChatEvent>` all count as text), and the response format and the output guardrails of the method that suspended apply to the resumed invocation.
-The property is fixed at build time, so the build fails when one of these is missing.
+The AI service must also not be request scoped, which is the default for an AI service without a scope annotation: a request scoped AI service clears its chat memory when the request ends, and with it the calls that wait for approval.
+Use a scope that lives until the invocation is resumed, such as `@ApplicationScoped` or `@SessionScoped`.
+The property is fixed at build time, so the build fails when one of these requirements is not met.
 
 [WARNING]
 ====

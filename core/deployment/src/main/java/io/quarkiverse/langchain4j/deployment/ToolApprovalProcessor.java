@@ -24,6 +24,7 @@ import dev.langchain4j.service.IllegalConfigurationException;
 import io.quarkiverse.langchain4j.deployment.items.MethodRequiringToolApprovalBuildItem;
 import io.quarkiverse.langchain4j.deployment.items.ToolMethodBuildItem;
 import io.quarkus.arc.deployment.ValidationPhaseBuildItem.ValidationErrorBuildItem;
+import io.quarkus.arc.processor.BuiltinScope;
 import io.quarkus.deployment.annotations.BuildProducer;
 import io.quarkus.deployment.annotations.BuildStep;
 
@@ -136,6 +137,17 @@ public class ToolApprovalProcessor {
                     "The AI service '%s' can call %s, which requires approval, but it has no chat memory: the "
                             + "chat memory keeps the tool calls that wait for approval until the invocation is resumed",
                     serviceClass.name(), suspendingTool);
+        }
+        if (BuiltinScope.REQUEST.getName().equals(aiService.getCdiScope())) {
+            throw illegalConfiguration(
+                    "The AI service '%s' can call %s, which requires approval, so its invocation can suspend, but it is "
+                            + "request scoped%s: a request scoped AI service clears its chat memory when the request ends, "
+                            + "and with it the tool calls that wait for approval, so the invocation could not be resumed "
+                            + "in a later request. Give the AI service a scope that lives until the invocation is "
+                            + "resumed, such as @ApplicationScoped or @SessionScoped",
+                    serviceClass.name(), suspendingTool,
+                    serviceClass.hasDeclaredAnnotation(BuiltinScope.REQUEST.getName()) ? ""
+                            : " (the default for an AI service without a scope annotation)");
         }
         // the response format and the output guardrails of the method that suspended apply when it is resumed, so
         // the resume method must return what they produce

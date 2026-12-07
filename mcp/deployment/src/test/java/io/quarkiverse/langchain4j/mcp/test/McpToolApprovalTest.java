@@ -9,6 +9,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import java.util.List;
 import java.util.function.Supplier;
 
+import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.context.control.ActivateRequestContext;
 import jakarta.inject.Inject;
 
@@ -89,6 +90,7 @@ public class McpToolApprovalTest extends WiremockAware {
             .overrideRuntimeConfigKey("quarkus.langchain4j.mcp.bank.url", wiremockUrlForConfig(BANK_PATH));
 
     @RegisterAiService(chatLanguageModelSupplier = BankChatModelSupplier.class)
+    @ApplicationScoped
     public interface Assistant {
 
         @McpToolBox("bank")

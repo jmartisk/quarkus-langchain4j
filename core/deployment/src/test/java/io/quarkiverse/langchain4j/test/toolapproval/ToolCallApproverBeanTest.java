@@ -39,6 +39,7 @@ public class ToolCallApproverBeanTest {
                             ToolCallingChatModel.class, ToolCallingChatModel.ModelSupplier.class));
 
     @RegisterAiService(chatLanguageModelSupplier = ToolCallingChatModel.ModelSupplier.class, tools = BankTools.class)
+    @ApplicationScoped
     public interface Assistant {
 
         Result<String> chat(@MemoryId String memoryId, @UserMessage String message);
@@ -47,6 +48,7 @@ public class ToolCallApproverBeanTest {
     }
 
     @RegisterAiService(chatLanguageModelSupplier = ToolCallingChatModel.ModelSupplier.class, tools = BankTools.class, toolCallApproverSupplier = RegisterAiService.NoToolCallApproverSupplier.class)
+    @ApplicationScoped
     public interface PersonalAssistant {
 
         Result<String> chat(@MemoryId String memoryId, @UserMessage String message);

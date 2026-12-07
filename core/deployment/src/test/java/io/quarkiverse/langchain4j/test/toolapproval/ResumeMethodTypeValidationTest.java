@@ -5,6 +5,8 @@ import static org.assertj.core.api.Assertions.fail;
 
 import java.util.function.Consumer;
 
+import jakarta.enterprise.context.ApplicationScoped;
+
 import org.jboss.shrinkwrap.api.ShrinkWrap;
 import org.jboss.shrinkwrap.api.spec.JavaArchive;
 import org.junit.jupiter.api.Test;
@@ -41,6 +43,7 @@ public class ResumeMethodTypeValidationTest {
     }
 
     @RegisterAiService(chatLanguageModelSupplier = ToolCallingChatModel.ModelSupplier.class, tools = BankTools.class)
+    @ApplicationScoped
     public interface Assistant {
 
         Result<Receipt> pay(@MemoryId String memoryId, @UserMessage String message);

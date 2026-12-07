@@ -92,6 +92,7 @@ public class McpToolApprovalWithApproverTest extends WiremockAware {
             .overrideRuntimeConfigKey("quarkus.langchain4j.mcp.bank.url", wiremockUrlForConfig(BANK_PATH));
 
     @RegisterAiService(chatLanguageModelSupplier = TransferChatModelSupplier.class, toolCallPolicySupplier = TransferPolicySupplier.class, toolCallApproverSupplier = TransferApproverSupplier.class)
+    @ApplicationScoped
     public interface Assistant {
 
         @McpToolBox("bank")
