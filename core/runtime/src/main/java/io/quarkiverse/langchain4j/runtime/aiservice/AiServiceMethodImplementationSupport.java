@@ -118,12 +118,12 @@ import dev.langchain4j.service.tool.ToolProviderRequest;
 import dev.langchain4j.service.tool.ToolProviderResult;
 import dev.langchain4j.service.tool.ToolService;
 import dev.langchain4j.service.tool.ToolServiceContext;
-import dev.langchain4j.service.tool.policy.PendingToolCall;
 import dev.langchain4j.service.tool.policy.ToolApprovalMarker;
 import dev.langchain4j.service.tool.policy.ToolApprovalRequest;
 import dev.langchain4j.service.tool.policy.ToolApprovalResponse;
 import dev.langchain4j.service.tool.policy.ToolCallPolicy;
 import dev.langchain4j.service.tool.policy.ToolCallPolicyUtils;
+import dev.langchain4j.service.tool.policy.ToolCallWithStatus;
 import dev.langchain4j.service.tool.search.ToolSearchService;
 import dev.langchain4j.spi.ServiceHelper;
 import io.quarkiverse.langchain4j.AudioUrl;
@@ -701,7 +701,7 @@ public class AiServiceMethodImplementationSupport {
                     round = context.toolService.startRound(toolServiceContext, invocationContext,
                             context.eventListenerRegistrar);
                     // a failure of the policy fails the invocation: its messages are not committed
-                    List<PendingToolCall> decidedCalls = context.toolService.decideRound(round, toolCallPolicy.get(),
+                    List<ToolCallWithStatus> decidedCalls = context.toolService.decideRound(round, toolCallPolicy.get(),
                             aiMessage, committableChatMemory.messages(), toolServiceContext, invocationContext,
                             context.eventListenerRegistrar);
                     Optional<ToolApprovalRequest> suspension = ToolService.toolApprovalRequest(decidedCalls,
@@ -780,6 +780,9 @@ public class AiServiceMethodImplementationSupport {
                     throw new ToolCallsLimitExceededException(maxToolCallsPerResponse, toolExecutionRequests.size());
                 }
                 ToolExecutor toolExecutor = toolExecutors.get(toolExecutionRequest.name());
+                // a call that was denied or rejected, or whose tool changed since it was decided, gets a result without
+                // running. Asked before the call runs: of equal calls, the round answers for the first one not yet run
+                boolean ran = round == null || !round.isNotRun(toolExecutionRequest);
                 ToolExecutionResult toolExecutionResult;
                 if (concurrentToolExecutionResults != null) {
                     toolExecutionResult = concurrentToolExecutionResults.get(toolCallsCount);
@@ -793,8 +796,6 @@ public class AiServiceMethodImplementationSupport {
                                 invocationContext, toolExecutors, toolExecutionRequest, null, null);
                     }
                 }
-                // a call that was denied or rejected, or whose tool changed since it was decided, gets a result without running
-                boolean ran = round == null || !round.isNotRun(toolExecutionRequest);
                 toolCallsCount++;
 
                 if (ran) {

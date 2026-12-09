@@ -45,6 +45,7 @@ import dev.langchain4j.service.tool.policy.ToolCallPolicy;
 import dev.langchain4j.service.tool.policy.ToolCallPolicyDecision;
 import dev.langchain4j.service.tool.policy.ToolCallPolicyRequest;
 import dev.langchain4j.service.tool.policy.ToolCallPolicyResult;
+import dev.langchain4j.service.tool.policy.ToolCallWithStatus;
 import io.quarkiverse.langchain4j.RegisterAiService;
 import io.quarkiverse.langchain4j.mcp.runtime.McpToolBox;
 import io.quarkiverse.langchain4j.mcp.test.mock.McpMockServer;
@@ -130,8 +131,8 @@ public class McpToolApprovalWithApproverTest extends WiremockAware {
         Result<String> suspended = assistant.chat("allowed", "Send 500 EUR to Bob");
 
         assertThat(suspended.toolApprovalRequest()).isNotNull();
-        assertThat(suspended.toolApprovalRequest().toolCalls()).extracting(PendingToolCall::outcome)
-                .containsExactly(PendingToolCall.Outcome.APPROVAL_REQUIRED);
+        assertThat(suspended.toolApprovalRequest().toolCalls()).extracting(ToolCallWithStatus::status)
+                .containsExactly(ToolCallWithStatus.Status.APPROVAL_REQUIRED);
         wiremock().verifyThat(0, transfers());
 
         Result<String> resumed = assistant.resume("allowed", suspended.toolApprovalRequest().approveAll());
@@ -183,7 +184,7 @@ public class McpToolApprovalWithApproverTest extends WiremockAware {
         @Override
         public ToolCallApproverResult decide(ToolCallApproverRequest request) {
             List<ToolCallApproverDecision> decisions = new ArrayList<>();
-            for (PendingToolCall call : request.toolCallsRequiringApproval()) {
+            for (PendingToolCall call : request.pendingToolCalls()) {
                 if (((Number) call.toolArgumentsAsMap().get("amount")).intValue() <= 100) {
                     decisions.add(ToolCallApproverDecision.approve());
                 } else {

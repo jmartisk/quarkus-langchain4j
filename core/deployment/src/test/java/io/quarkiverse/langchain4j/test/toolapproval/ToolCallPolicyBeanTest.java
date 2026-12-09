@@ -101,8 +101,8 @@ public class ToolCallPolicyBeanTest {
         Result<String> suspended = assistant.chat("policy", "Send 50 EUR to Bob");
 
         assertThat(UnmarkedBankTools.CALLS).isEmpty();
-        assertThat(suspended.toolApprovalRequest().toolCallsRequiringApproval()).hasSize(1);
-        assertThat(suspended.toolApprovalRequest().toolCallsRequiringApproval().get(0).approvalRequiredReason())
+        assertThat(suspended.toolApprovalRequest().pendingToolCalls()).hasSize(1);
+        assertThat(suspended.toolApprovalRequest().pendingToolCalls().get(0).approvalRequiredReason())
                 .isEqualTo("Money leaves the account");
 
         Result<String> resumed = assistant.resume("policy", suspended.toolApprovalRequest().approveAll());

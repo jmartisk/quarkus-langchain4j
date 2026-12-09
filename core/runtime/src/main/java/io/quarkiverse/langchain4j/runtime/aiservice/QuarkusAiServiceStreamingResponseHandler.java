@@ -59,12 +59,12 @@ import dev.langchain4j.service.tool.ToolExecutionRound;
 import dev.langchain4j.service.tool.ToolExecutor;
 import dev.langchain4j.service.tool.ToolService;
 import dev.langchain4j.service.tool.ToolServiceContext;
-import dev.langchain4j.service.tool.policy.PendingToolCall;
 import dev.langchain4j.service.tool.policy.ToolApprovalMarker;
 import dev.langchain4j.service.tool.policy.ToolApprovalRequest;
 import dev.langchain4j.service.tool.policy.ToolApprovalResponse;
 import dev.langchain4j.service.tool.policy.ToolCallPolicy;
 import dev.langchain4j.service.tool.policy.ToolCallPolicyUtils;
+import dev.langchain4j.service.tool.policy.ToolCallWithStatus;
 import dev.langchain4j.service.tool.search.ToolSearchService;
 import io.quarkiverse.langchain4j.runtime.ToolCallsLimitExceededException;
 import io.quarkiverse.langchain4j.runtime.tool.QuarkusToolExecutor;
@@ -543,7 +543,7 @@ public class QuarkusAiServiceStreamingResponseHandler implements StreamingChatRe
                 round = context.toolService.startRound(toolServiceContext, invocationContext,
                         context.eventListenerRegistrar);
                 // this thread may block (see TokenStreamMulti), so the policy is asked like in a blocking AI service
-                List<PendingToolCall> decidedCalls = context.toolService.decideRound(round, toolCallPolicy.get(),
+                List<ToolCallWithStatus> decidedCalls = context.toolService.decideRound(round, toolCallPolicy.get(),
                         aiMessage, messagesToSend(memoryId), toolServiceContext, invocationContext,
                         context.eventListenerRegistrar);
                 Optional<ToolApprovalRequest> suspension = ToolService.toolApprovalRequest(decidedCalls, toolServiceContext);
@@ -598,6 +598,9 @@ public class QuarkusAiServiceStreamingResponseHandler implements StreamingChatRe
                 addToMemory(cancelledResult);
                 continue;
             }
+            // a call that was denied or rejected, or whose tool changed since it was decided, gets a result without
+            // running. Asked before the call runs: of equal calls, the round answers for the first one not yet run
+            boolean ran = round == null || !round.isNotRun(toolExecutionRequest);
             ToolExecutionResult toolExecutionResult;
             if (concurrentToolExecutionResults != null) {
                 toolExecutionResult = concurrentToolExecutionResults.get(toolIndex);
@@ -613,8 +616,7 @@ public class QuarkusAiServiceStreamingResponseHandler implements StreamingChatRe
                 }
             }
 
-            // a call that was denied or rejected, or whose tool changed since it was decided, gets a result without running
-            if (round == null || !round.isNotRun(toolExecutionRequest)) {
+            if (ran) {
                 fireToolExecutedEvent(toolExecutionRequest, toolExecutionResult);
             }
             rawToolResults.add(toolExecutionResult);

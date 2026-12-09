@@ -16,10 +16,10 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 import dev.langchain4j.service.MemoryId;
 import dev.langchain4j.service.Result;
 import dev.langchain4j.service.UserMessage;
-import dev.langchain4j.service.tool.policy.PendingToolCall;
 import dev.langchain4j.service.tool.policy.ToolApprovalRequest;
 import dev.langchain4j.service.tool.policy.ToolApprovalResponse;
 import dev.langchain4j.service.tool.policy.ToolApprovalStateException;
+import dev.langchain4j.service.tool.policy.ToolCallWithStatus;
 import io.quarkiverse.langchain4j.RegisterAiService;
 import io.quarkus.test.QuarkusExtensionTest;
 
@@ -62,9 +62,9 @@ public class ToolRequiringApprovalTest {
         ToolApprovalRequest request = suspended.toolApprovalRequest();
         assertThat(request).isNotNull();
         assertThat(request.toolCalls()).hasSize(2);
-        assertThat(request.toolCalls().get(0).outcome()).isEqualTo(PendingToolCall.Outcome.ALLOWED);
-        assertThat(request.toolCallsRequiringApproval()).hasSize(1);
-        assertThat(request.toolCallsRequiringApproval().get(0).toolExecutionRequest().name()).isEqualTo("transferMoney");
+        assertThat(request.toolCalls().get(0).status()).isEqualTo(ToolCallWithStatus.Status.ALLOWED);
+        assertThat(request.pendingToolCalls()).hasSize(1);
+        assertThat(request.pendingToolCalls().get(0).toolExecutionRequest().name()).isEqualTo("transferMoney");
     }
 
     @Test

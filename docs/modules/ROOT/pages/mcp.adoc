@@ -340,7 +340,7 @@ public interface Assistant {
 Result<String> result = assistant.chat(memoryId, "Close the issues that are done");
 ToolApprovalRequest request = result.toolApprovalRequest();
 if (request != null) {
-    // suspended: request.toolCallsRequiringApproval() are the calls that wait, request.toJson() can go to a browser
+    // suspended: request.pendingToolCalls() are the calls that wait, request.toJson() can go to a browser
     result = assistant.resume(memoryId, request.approveAll());
     // or: request.rejectAll("The user said no"), or a decision for each call with request.decide(...)
 }
@@ -393,7 +393,7 @@ public class TransferApprover implements ToolCallApprover {
     @Override
     public ToolCallApproverResult decide(ToolCallApproverRequest request) {
         List<ToolCallApproverDecision> decisions = new ArrayList<>();
-        for (PendingToolCall call : request.toolCallsRequiringApproval()) {
+        for (PendingToolCall call : request.pendingToolCalls()) {
             if (call.toolName().equals("transfer_money") && amountOf(call) <= 50) {
                 decisions.add(ToolCallApproverDecision.approve()); // small transfers need no person
             } else {

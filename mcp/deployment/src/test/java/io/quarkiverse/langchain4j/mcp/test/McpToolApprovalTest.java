@@ -31,9 +31,9 @@ import dev.langchain4j.model.chat.response.ChatResponse;
 import dev.langchain4j.service.MemoryId;
 import dev.langchain4j.service.Result;
 import dev.langchain4j.service.UserMessage;
-import dev.langchain4j.service.tool.policy.PendingToolCall;
 import dev.langchain4j.service.tool.policy.ToolApprovalRequest;
 import dev.langchain4j.service.tool.policy.ToolApprovalResponse;
+import dev.langchain4j.service.tool.policy.ToolCallWithStatus;
 import io.quarkiverse.langchain4j.RegisterAiService;
 import io.quarkiverse.langchain4j.mcp.runtime.McpToolBox;
 import io.quarkiverse.langchain4j.mcp.test.mock.McpMockServer;
@@ -120,9 +120,9 @@ public class McpToolApprovalTest extends WiremockAware {
 
         ToolApprovalRequest request = suspended.toolApprovalRequest();
         assertThat(request).isNotNull();
-        assertThat(request.toolCalls()).extracting(PendingToolCall::outcome)
-                .containsExactly(PendingToolCall.Outcome.ALLOWED, PendingToolCall.Outcome.APPROVAL_REQUIRED);
-        assertThat(request.toolCallsRequiringApproval().get(0).toolExecutionRequest().name()).isEqualTo("transfer_money");
+        assertThat(request.toolCalls()).extracting(ToolCallWithStatus::status)
+                .containsExactly(ToolCallWithStatus.Status.ALLOWED, ToolCallWithStatus.Status.APPROVAL_REQUIRED);
+        assertThat(request.pendingToolCalls().get(0).toolExecutionRequest().name()).isEqualTo("transfer_money");
         wiremock().verifyThat(0, toolCallOf("get_balance"));
         wiremock().verifyThat(0, toolCallOf("transfer_money"));
     }
