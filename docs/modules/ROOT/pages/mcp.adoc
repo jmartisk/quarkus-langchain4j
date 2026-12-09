@@ -405,6 +405,22 @@ public class TransferApprover implements ToolCallApprover {
 }
 ----
 
+==== Trusting the hints of an MCP server
+
+LangChain4j has its own policy for MCP tools, `McpToolCallPolicy.requireApprovalForSideEffects()`, which you can use as the `ToolCallPolicy` of an AI service instead of `require-approval`.
+Use it when the rule has to be chosen at runtime or combined with other policies, at the price of the build-time validation that `require-approval` gives.
+It applies the same rule as `side-effects`, but only to the tools of an MCP client that trusts the hints of its server.
+By default no client does, so every MCP tool call needs approval.
+Say which servers you trust:
+
+[source,properties]
+----
+quarkus.langchain4j.mcp.github.trust-tool-hints=true
+----
+
+This property is read at runtime, so the same application can trust a server in one environment and not in another.
+It has no effect on `require-approval`: `side-effects` always relies on the hints, so choosing it is itself the statement of trust.
+
 == Claude Desktop Configuration File
 
 If you're already using Claude Desktop and have MCP servers configured in its configuration file, you can reuse that configuration in your Quarkus application.

@@ -151,6 +151,7 @@ public class McpRecorder {
                         // TODO: it should be possible to choose a log handler class via configuration
                         .logHandler(new QuarkusDefaultMcpLogHandler(key))
                         .roots(initialRoots)
+                        .trustToolHints(runtimeConfig.trustToolHints().orElse(false))
                         .cacheToolList(runtimeConfig.cacheToolList().orElse(true))
                         .cacheResourceList(runtimeConfig.cacheResourceList().orElse(true))
                         .cachePromptList(runtimeConfig.cachePromptList().orElse(true))

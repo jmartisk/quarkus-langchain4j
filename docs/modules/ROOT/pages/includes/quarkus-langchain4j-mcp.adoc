@@ -550,6 +550,29 @@ endif::add-copy-button-to-env-var[]
 |Map<String,String>
 |
 
+a| [[quarkus-langchain4j-mcp_quarkus-langchain4j-mcp-client-name-trust-tool-hints]] [.property-path]##link:#quarkus-langchain4j-mcp_quarkus-langchain4j-mcp-client-name-trust-tool-hints[`+++quarkus.langchain4j.mcp."client-name".trust-tool-hints+++`]##
+ifdef::add-copy-button-to-config-props[]
+config_property_copy_button:+++quarkus.langchain4j.mcp."client-name".trust-tool-hints+++[]
+endif::add-copy-button-to-config-props[]
+
+
+[.description]
+--
+Whether to trust what the MCP server says about its own tools in their annotations (`readOnlyHint`, `destructiveHint`, `openWorldHint`). Set it to `true` only for a server you control or trust: a server can mark a destructive tool as read-only.
+
+This matters to an AI service that uses `McpToolCallPolicy.requireApprovalForSideEffects()` as its `ToolCallPolicy`: under that policy every call of a tool of a client that does not trust the hints must be approved, whatever the hints say. It has no effect on `require-approval`: `side-effects` always relies on the hints.
+
+
+ifdef::add-copy-button-to-env-var[]
+Environment variable: env_var_with_copy_button:+++QUARKUS_LANGCHAIN4J_MCP__CLIENT_NAME__TRUST_TOOL_HINTS+++[]
+endif::add-copy-button-to-env-var[]
+ifndef::add-copy-button-to-env-var[]
+Environment variable: `+++QUARKUS_LANGCHAIN4J_MCP__CLIENT_NAME__TRUST_TOOL_HINTS+++`
+endif::add-copy-button-to-env-var[]
+--
+|boolean
+|`+++false+++`
+
 a| [[quarkus-langchain4j-mcp_quarkus-langchain4j-mcp-client-name-cache-tool-list]] [.property-path]##link:#quarkus-langchain4j-mcp_quarkus-langchain4j-mcp-client-name-cache-tool-list[`+++quarkus.langchain4j.mcp."client-name".cache-tool-list+++`]##
 ifdef::add-copy-button-to-config-props[]
 config_property_copy_button:+++quarkus.langchain4j.mcp."client-name".cache-tool-list+++[]
