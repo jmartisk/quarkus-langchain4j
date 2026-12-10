@@ -145,7 +145,8 @@ public class DoubleResumeWithDeferredFlushTest {
                 assistant.resume("double", response);
                 fail("A second resume must fail while the first one runs");
             } catch (ToolApprovalStateException expected) {
-                // the suspension is off the store already
+                // the first resume took the suspension off the store when it started
+                assertThat(expected.kind()).isEqualTo(ToolApprovalStateException.Kind.NOTHING_TO_RESUME);
             }
 
             SlowBankTools.transferMayFinish.countDown();
@@ -160,7 +161,7 @@ public class DoubleResumeWithDeferredFlushTest {
             assistant.resume("double", response);
             fail("A resume after the first one ended must fail");
         } catch (ToolApprovalStateException expected) {
-            // resumed already
+            assertThat(expected.kind()).isEqualTo(ToolApprovalStateException.Kind.NOTHING_TO_RESUME);
         }
         assertThat(SlowBankTools.CALLS).containsExactly("getBalance", "transferMoney");
         assertThat(store.getMessages("double")).filteredOn(DoubleResumeWithDeferredFlushTest::isToolResult).hasSize(2);

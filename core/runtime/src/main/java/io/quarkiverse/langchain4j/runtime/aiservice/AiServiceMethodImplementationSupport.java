@@ -781,8 +781,8 @@ public class AiServiceMethodImplementationSupport {
                 }
                 ToolExecutor toolExecutor = toolExecutors.get(toolExecutionRequest.name());
                 // a call that was denied or rejected, or whose tool changed since it was decided, gets a result without
-                // running. Asked before the call runs: of equal calls, the round answers for the first one not yet run
-                boolean ran = round == null || !round.isNotRun(toolExecutionRequest);
+                // running. A call is identified by its position in the response: two equal calls are two calls
+                boolean ran = round == null || !round.isNotRun(toolCallsCount);
                 ToolExecutionResult toolExecutionResult;
                 if (concurrentToolExecutionResults != null) {
                     toolExecutionResult = concurrentToolExecutionResults.get(toolCallsCount);
@@ -790,7 +790,7 @@ public class AiServiceMethodImplementationSupport {
                     log.debugv("Attempting to execute tool {0}", toolExecutionRequest);
                     if (round != null) {
                         // runs the call as decided: a denied or rejected call does not run, and gets its result text
-                        toolExecutionResult = round.executeTool(toolExecutionRequest, null, null).result();
+                        toolExecutionResult = round.executeTool(toolCallsCount, toolExecutionRequest, null, null).result();
                     } else {
                         toolExecutionResult = context.toolService.executeTool(
                                 invocationContext, toolExecutors, toolExecutionRequest, null, null);
@@ -1739,13 +1739,17 @@ public class AiServiceMethodImplementationSupport {
             Consumer<ToolExecution> afterToolExecution, ToolExecutionRound round) {
         Executor executor = context.toolService.effectiveToolExecutor();
         List<CompletableFuture<ToolExecutionResult>> futures = new ArrayList<>(toolExecutionRequests.size());
-        for (ToolExecutionRequest toolExecutionRequest : toolExecutionRequests) {
+        for (int i = 0; i < toolExecutionRequests.size(); i++) {
+            // the position of the call in the response of the model: the callers pass its calls from the first one on
+            int toolIndex = i;
+            ToolExecutionRequest toolExecutionRequest = toolExecutionRequests.get(i);
             log.debugv("Attempting to execute tool {0} concurrently", toolExecutionRequest);
             futures.add(CompletableFuture.supplyAsync(new Supplier<>() {
                 @Override
                 public ToolExecutionResult get() {
                     if (round != null) {
-                        return round.executeTool(toolExecutionRequest, beforeToolExecution, afterToolExecution).result();
+                        return round.executeTool(toolIndex, toolExecutionRequest, beforeToolExecution, afterToolExecution)
+                                .result();
                     }
                     return context.toolService.executeTool(invocationContext, toolExecutors, toolExecutionRequest,
                             beforeToolExecution, afterToolExecution);

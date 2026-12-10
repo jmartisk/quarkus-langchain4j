@@ -115,6 +115,7 @@ public class ToolRequiringApprovalTest {
             assistant.resume("once", response);
             fail("A second resume must fail");
         } catch (ToolApprovalStateException expected) {
+            assertThat(expected.kind()).isEqualTo(ToolApprovalStateException.Kind.NOTHING_TO_RESUME);
             assertThat(BankTools.CALLS).containsExactly("getBalance", "transferMoney");
         }
     }
@@ -128,6 +129,7 @@ public class ToolRequiringApprovalTest {
             assistant.chat("new-message", "Never mind");
             fail("A new message while tool calls wait for approval must fail");
         } catch (ToolApprovalStateException expected) {
+            assertThat(expected.kind()).isEqualTo(ToolApprovalStateException.Kind.CALLS_WAIT_FOR_APPROVAL);
             assertThat(expected.toolApprovalRequest()).isEqualTo(suspended.toolApprovalRequest());
         }
         assertThat(BankTools.CALLS).isEmpty();

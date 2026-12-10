@@ -599,15 +599,15 @@ public class QuarkusAiServiceStreamingResponseHandler implements StreamingChatRe
                 continue;
             }
             // a call that was denied or rejected, or whose tool changed since it was decided, gets a result without
-            // running. Asked before the call runs: of equal calls, the round answers for the first one not yet run
-            boolean ran = round == null || !round.isNotRun(toolExecutionRequest);
+            // running. A call is identified by its position in the response: two equal calls are two calls
+            boolean ran = round == null || !round.isNotRun(toolIndex);
             ToolExecutionResult toolExecutionResult;
             if (concurrentToolExecutionResults != null) {
                 toolExecutionResult = concurrentToolExecutionResults.get(toolIndex);
             } else {
                 if (round != null) {
                     // runs the call as decided: a denied or rejected call does not run, and gets its result text
-                    toolExecutionResult = round.executeTool(toolExecutionRequest, beforeToolExecutionHandler,
+                    toolExecutionResult = round.executeTool(toolIndex, toolExecutionRequest, beforeToolExecutionHandler,
                             toolExecuteHandler).result();
                 } else {
                     toolExecutionResult = context.toolService.executeTool(
