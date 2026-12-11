@@ -391,7 +391,12 @@ public class JaxRsHttpClient implements HttpClient, AutoCloseable {
             MultiEmitter<? super HttpStreamingEvent> emitter) {
         RawBodyResponseFilter.OriginalContentType originalContentType = new RawBodyResponseFilter.OriginalContentType();
         Invocation.Builder invocationBuilder = invocationBuilder(request)
-                .property(RawBodyResponseFilter.PROPERTY, originalContentType);
+                .property(RawBodyResponseFilter.PROPERTY, originalContentType)
+                // MultiInvoker closes the connection when the body stream terminates, even when it completes normally,
+                // and by then the connection may already be back in the pool and carry another request, which then
+                // fails with "Connection was closed". Asking for the connection to be closed after the response keeps
+                // it out of the pool.
+                .header("Connection", "close");
         String method = request.method().name();
         Entity<?> entity = (request.body() != null) ? Entity.json(request.body()) : null;
 
